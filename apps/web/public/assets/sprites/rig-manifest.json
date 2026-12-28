@@ -1,0 +1,448 @@
+{
+  "$schema": "./rig-manifest.schema.note.json",
+  "schemaVersion": 1,
+  "project": "prism-danmaku",
+  "coordinateSystem": {
+    "arenaYDown": true,
+    "uvOrigin": "top-left",
+    "unpackFlipY": false,
+    "rotationUnit": "rad",
+    "positiveRotation": "clockwise",
+    "partSpace": "normalized-rig-height",
+    "note": "All attach/size values are normalized to the rig base height (2 * halfH). Pivot is in part-local UV [0..1] where (0,0) is top-left and (1,1) is bottom-right."
+  },
+  "defaults": {
+    "gutterPx": 16,
+    "springStiffness": 110.0,
+    "springDamping": 14.0,
+    "maxSpringDtSec": 0.05
+  },
+  "rigs": {
+    "1": {
+      "slotId": 1,
+      "slotKey": "SPRITE_AVATAR_A",
+      "assetId": "player_whale",
+      "displayName": "星穹鲸鱼娘",
+      "renderMode": "atlas_rig_with_fallback",
+      "fallbackTexture": "/assets/sprites/player_whale_sprite.png",
+      "atlasTexture": "/assets/sprites/player_whale_atlas.png",
+      "atlasSize": [1024, 1024],
+      "baseMetrics": {
+        "halfH": 48,
+        "hoverBobAmp": 2.4,
+        "hoverFreqRad": 4.2,
+        "tiltGain": 0.9,
+        "normalAlpha": 0.98,
+        "focusAlpha": 0.86
+      },
+      "parts": [
+        {
+          "id": "hair_back",
+          "label": "飘动后发与裙摆",
+          "parent": "torso",
+          "zOrder": -30,
+          "atlasPx": [16, 528, 480, 480],
+          "uvRect": [0.015625, 0.515625, 0.46875, 0.46875],
+          "size": [0.84, 0.84],
+          "pivot": [0.5, 0.24],
+          "attach": [0.0, -0.10],
+          "motion": {
+            "idle": {
+              "freqHz": 1.35,
+              "phaseOffset": 0.8,
+              "rotAmpRad": 0.065,
+              "scaleXAmp": 0.02,
+              "scaleYAmp": 0.015,
+              "bobXAmp": 0.0,
+              "bobYAmp": 0.008
+            },
+            "inertia": {
+              "velXGain": -0.00055,
+              "velYGain": 0.00018,
+              "tiltGain": -0.35,
+              "springStiffness": 85.0,
+              "springDamping": 11.5,
+              "maxRotRad": 0.34
+            },
+            "reactions": {
+              "focus": { "rotAmpScale": 0.55, "freqScale": 0.85 },
+              "overdrive": { "rotAmpScale": 1.35, "freqScale": 1.25 }
+            }
+          }
+        },
+        {
+          "id": "tail",
+          "label": "大鲸鱼尾",
+          "parent": "torso",
+          "zOrder": -20,
+          "atlasPx": [528, 16, 480, 480],
+          "uvRect": [0.515625, 0.015625, 0.46875, 0.46875],
+          "size": [0.76, 0.76],
+          "pivot": [0.34, 0.52],
+          "attach": [0.10, 0.22],
+          "motion": {
+            "idle": {
+              "freqHz": 1.85,
+              "phaseOffset": 0.0,
+              "rotAmpRad": 0.21,
+              "scaleXAmp": 0.015,
+              "scaleYAmp": -0.01,
+              "bobXAmp": 0.0,
+              "bobYAmp": 0.0
+            },
+            "inertia": {
+              "velXGain": -0.00072,
+              "velYGain": 0.00025,
+              "tiltGain": -0.52,
+              "springStiffness": 95.0,
+              "springDamping": 10.5,
+              "maxRotRad": 0.48
+            },
+            "reactions": {
+              "focus": { "rotAmpScale": 0.6, "freqScale": 0.8 },
+              "overdrive": { "rotAmpScale": 1.4, "freqScale": 1.45 },
+              "hit": { "rotImpulseRad": 0.35 }
+            }
+          }
+        },
+        {
+          "id": "torso",
+          "label": "本体头身",
+          "parent": null,
+          "zOrder": 0,
+          "atlasPx": [16, 16, 480, 480],
+          "uvRect": [0.015625, 0.015625, 0.46875, 0.46875],
+          "size": [0.92, 0.92],
+          "pivot": [0.5, 0.52],
+          "attach": [0.0, 0.0],
+          "motion": {
+            "idle": {
+              "freqHz": 0.67,
+              "phaseOffset": 0.0,
+              "rotAmpRad": 0.0,
+              "scaleXAmp": -0.014,
+              "scaleYAmp": 0.022,
+              "bobXAmp": 0.0,
+              "bobYAmp": 0.0
+            },
+            "inertia": {
+              "velXGain": 0.0,
+              "velYGain": 0.0,
+              "tiltGain": 1.0,
+              "springStiffness": 180.0,
+              "springDamping": 20.0,
+              "maxRotRad": 0.36
+            },
+            "reactions": {
+              "focus": { "scaleXMul": 0.97, "scaleYMul": 1.02 },
+              "hit": { "scaleXMul": 1.06, "scaleYMul": 0.94 }
+            }
+          }
+        },
+        {
+          "id": "ear_l",
+          "label": "左鲸鳍耳含蝴蝶结",
+          "parent": "torso",
+          "zOrder": 10,
+          "atlasPx": [528, 528, 224, 224],
+          "uvRect": [0.515625, 0.515625, 0.21875, 0.21875],
+          "size": [0.36, 0.36],
+          "pivot": [0.74, 0.72],
+          "attach": [-0.20, -0.26],
+          "motion": {
+            "idle": {
+              "freqHz": 1.15,
+              "phaseOffset": 0.2,
+              "rotAmpRad": 0.075,
+              "scaleXAmp": 0.0,
+              "scaleYAmp": 0.0,
+              "bobXAmp": 0.0,
+              "bobYAmp": 0.0
+            },
+            "inertia": {
+              "velXGain": -0.00038,
+              "velYGain": 0.00022,
+              "tiltGain": -0.22,
+              "springStiffness": 130.0,
+              "springDamping": 13.0,
+              "maxRotRad": 0.28
+            },
+            "reactions": {
+              "focus": { "rotOffsetRad": -0.10, "rotAmpScale": 0.5 },
+              "overdrive": { "rotOffsetRad": 0.08, "freqScale": 1.35 }
+            }
+          }
+        },
+        {
+          "id": "ear_r",
+          "label": "右鲸鳍耳",
+          "parent": "torso",
+          "zOrder": 10,
+          "atlasPx": [784, 528, 224, 224],
+          "uvRect": [0.765625, 0.515625, 0.21875, 0.21875],
+          "size": [0.36, 0.36],
+          "pivot": [0.26, 0.72],
+          "attach": [0.20, -0.26],
+          "motion": {
+            "idle": {
+              "freqHz": 1.15,
+              "phaseOffset": 0.55,
+              "rotAmpRad": -0.075,
+              "scaleXAmp": 0.0,
+              "scaleYAmp": 0.0,
+              "bobXAmp": 0.0,
+              "bobYAmp": 0.0
+            },
+            "inertia": {
+              "velXGain": -0.00038,
+              "velYGain": -0.00022,
+              "tiltGain": -0.22,
+              "springStiffness": 130.0,
+              "springDamping": 13.0,
+              "maxRotRad": 0.28
+            },
+            "reactions": {
+              "focus": { "rotOffsetRad": 0.10, "rotAmpScale": 0.5 },
+              "overdrive": { "rotOffsetRad": -0.08, "freqScale": 1.35 }
+            }
+          }
+        }
+      ]
+    },
+    "2": {
+      "slotId": 2,
+      "slotKey": "SPRITE_MAJOR_A",
+      "assetId": "boss_dragon",
+      "displayName": "白紫龙娘",
+      "renderMode": "atlas_rig_with_fallback",
+      "fallbackTexture": "/assets/sprites/boss_dragon_sprite.png",
+      "atlasTexture": "/assets/sprites/boss_dragon_atlas.png",
+      "atlasSize": [1024, 1024],
+      "baseMetrics": {
+        "halfHMultiplier": 1.32,
+        "hoverBobAmp": 5.5,
+        "hoverFreqRad": 2.5,
+        "swayRotAmp": 0.05,
+        "swayFreqRad": 1.45
+      },
+      "parts": [
+        {
+          "id": "tail",
+          "label": "摆动鳞片龙尾",
+          "parent": "torso",
+          "zOrder": -30,
+          "atlasPx": [528, 16, 480, 320],
+          "uvRect": [0.515625, 0.015625, 0.46875, 0.3125],
+          "size": [0.92, 0.62],
+          "pivot": [0.22, 0.55],
+          "attach": [0.12, 0.24],
+          "motion": {
+            "idle": {
+              "freqHz": 0.85,
+              "phaseOffset": 0.4,
+              "rotAmpRad": 0.24,
+              "scaleXAmp": 0.015,
+              "scaleYAmp": 0.0,
+              "bobXAmp": 0.0,
+              "bobYAmp": 0.0
+            },
+            "inertia": {
+              "velXGain": -0.00085,
+              "velYGain": 0.0002,
+              "tiltGain": -0.45,
+              "springStiffness": 78.0,
+              "springDamping": 9.5,
+              "maxRotRad": 0.52
+            },
+            "reactions": {
+              "cast": { "rotAmpScale": 1.45, "freqScale": 1.6 },
+              "phaseBreak": { "rotAmpScale": 1.7, "freqScale": 2.0, "rotImpulseRad": 0.42 },
+              "hit": { "rotImpulseRad": -0.22 }
+            }
+          }
+        },
+        {
+          "id": "wing_l",
+          "label": "左蝠翼",
+          "parent": "torso",
+          "zOrder": -20,
+          "atlasPx": [16, 528, 320, 352],
+          "uvRect": [0.015625, 0.515625, 0.3125, 0.34375],
+          "size": [0.64, 0.70],
+          "pivot": [0.84, 0.46],
+          "attach": [-0.14, -0.04],
+          "motion": {
+            "idle": {
+              "freqHz": 1.25,
+              "phaseOffset": 0.0,
+              "rotAmpRad": 0.26,
+              "scaleXAmp": 0.035,
+              "scaleYAmp": -0.015,
+              "bobXAmp": 0.0,
+              "bobYAmp": 0.0
+            },
+            "inertia": {
+              "velXGain": -0.00045,
+              "velYGain": 0.00035,
+              "tiltGain": -0.25,
+              "springStiffness": 105.0,
+              "springDamping": 12.0,
+              "maxRotRad": 0.55
+            },
+            "reactions": {
+              "cast": { "rotOffsetRad": -0.18, "rotAmpScale": 1.45, "freqScale": 1.75 },
+              "phaseBreak": { "rotOffsetRad": -0.26, "rotAmpScale": 1.65, "freqScale": 2.1 },
+              "hit": { "rotImpulseRad": 0.24 },
+              "shock": { "freqScale": 2.6, "rotAmpScale": 0.45 }
+            }
+          }
+        },
+        {
+          "id": "wing_r",
+          "label": "右蝠翼",
+          "parent": "torso",
+          "zOrder": -20,
+          "atlasPx": [368, 528, 320, 352],
+          "uvRect": [0.359375, 0.515625, 0.3125, 0.34375],
+          "size": [0.64, 0.70],
+          "pivot": [0.16, 0.46],
+          "attach": [0.14, -0.04],
+          "motion": {
+            "idle": {
+              "freqHz": 1.25,
+              "phaseOffset": 0.0,
+              "rotAmpRad": -0.26,
+              "scaleXAmp": 0.035,
+              "scaleYAmp": -0.015,
+              "bobXAmp": 0.0,
+              "bobYAmp": 0.0
+            },
+            "inertia": {
+              "velXGain": -0.00045,
+              "velYGain": -0.00035,
+              "tiltGain": -0.25,
+              "springStiffness": 105.0,
+              "springDamping": 12.0,
+              "maxRotRad": 0.55
+            },
+            "reactions": {
+              "cast": { "rotOffsetRad": 0.18, "rotAmpScale": 1.45, "freqScale": 1.75 },
+              "phaseBreak": { "rotOffsetRad": 0.26, "rotAmpScale": 1.65, "freqScale": 2.1 },
+              "hit": { "rotImpulseRad": -0.24 },
+              "shock": { "freqScale": 2.6, "rotAmpScale": 0.45 }
+            }
+          }
+        },
+        {
+          "id": "ribbon_back",
+          "label": "飘动流苏花结",
+          "parent": "torso",
+          "zOrder": -10,
+          "atlasPx": [720, 528, 288, 352],
+          "uvRect": [0.703125, 0.515625, 0.28125, 0.34375],
+          "size": [0.58, 0.68],
+          "pivot": [0.5, 0.16],
+          "attach": [0.0, 0.12],
+          "motion": {
+            "idle": {
+              "freqHz": 1.6,
+              "phaseOffset": 1.2,
+              "rotAmpRad": 0.13,
+              "scaleXAmp": 0.018,
+              "scaleYAmp": 0.012,
+              "bobXAmp": 0.0,
+              "bobYAmp": 0.01
+            },
+            "inertia": {
+              "velXGain": -0.0009,
+              "velYGain": 0.00025,
+              "tiltGain": -0.5,
+              "springStiffness": 72.0,
+              "springDamping": 8.8,
+              "maxRotRad": 0.45
+            },
+            "reactions": {
+              "cast": { "rotAmpScale": 1.5, "freqScale": 1.5 },
+              "phaseBreak": { "rotAmpScale": 1.8, "freqScale": 1.9 }
+            }
+          }
+        },
+        {
+          "id": "torso",
+          "label": "本体头身含龙角花结",
+          "parent": null,
+          "zOrder": 0,
+          "atlasPx": [16, 16, 480, 480],
+          "uvRect": [0.015625, 0.015625, 0.46875, 0.46875],
+          "size": [0.92, 0.92],
+          "pivot": [0.5, 0.52],
+          "attach": [0.0, 0.0],
+          "motion": {
+            "idle": {
+              "freqHz": 0.40,
+              "phaseOffset": 0.0,
+              "rotAmpRad": 0.05,
+              "scaleXAmp": -0.015,
+              "scaleYAmp": 0.024,
+              "bobXAmp": 0.0,
+              "bobYAmp": 0.0
+            },
+            "inertia": {
+              "velXGain": 0.00018,
+              "velYGain": 0.0,
+              "tiltGain": 0.0,
+              "springStiffness": 150.0,
+              "springDamping": 18.0,
+              "maxRotRad": 0.22
+            },
+            "reactions": {
+              "hit": { "scaleXMul": 1.07, "scaleYMul": 0.93 },
+              "phaseBreak": { "scaleXMul": 1.10, "scaleYMul": 0.92 }
+            }
+          }
+        },
+        {
+          "id": "face_overlay",
+          "label": "可选表情覆盖层",
+          "parent": "torso",
+          "zOrder": 20,
+          "optional": true,
+          "atlasPx": [528, 368, 144, 128],
+          "uvRect": [0.515625, 0.359375, 0.140625, 0.125],
+          "variants": {
+            "idle": [0.515625, 0.359375, 0.140625, 0.125],
+            "hit": [0.6796875, 0.359375, 0.140625, 0.125],
+            "cast": [0.84375, 0.359375, 0.140625, 0.125]
+          },
+          "size": [0.28, 0.25],
+          "pivot": [0.5, 0.5],
+          "attach": [0.0, -0.14],
+          "motion": {
+            "idle": {
+              "freqHz": 0.0,
+              "phaseOffset": 0.0,
+              "rotAmpRad": 0.0,
+              "scaleXAmp": 0.0,
+              "scaleYAmp": 0.0,
+              "bobXAmp": 0.0,
+              "bobYAmp": 0.0
+            },
+            "inertia": {
+              "velXGain": 0.0,
+              "velYGain": 0.0,
+              "tiltGain": 0.0,
+              "springStiffness": 200.0,
+              "springDamping": 24.0,
+              "maxRotRad": 0.0
+            },
+            "reactions": {
+              "hit": { "variant": "hit" },
+              "cast": { "variant": "cast" },
+              "phaseBreak": { "variant": "cast" }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

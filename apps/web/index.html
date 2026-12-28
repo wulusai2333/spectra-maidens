@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>幻想棱镜 · 增量弹幕（12系武器 × 8共鸣 × 无尽推进）</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+      <canvas id="text-canvas"></canvas>
+
+      <!-- Boss Phase Ritual Bar (top center over arena) -->
+      <div id="boss-banner" class="boss-banner hidden">
+        <div class="boss-header">
+          <span id="boss-name">幻界主宰</span>
+          <span id="boss-phase" class="boss-phase">秘阵 I</span>
+        </div>
+        <div class="bar-track boss-track">
+          <div id="boss-hp-fill" class="bar-fill boss-fill"></div>
+        </div>
+      </div>
+
+      <!-- Ritual / Milestone Declaration Ribbon (pointer-events: none) -->
+      <div id="spell-banner" class="spell-banner hidden"></div>
+
+      <!-- Boss Entry / Phase Cut-In Holographic Line-Art Portrait (pointer-events: none) -->
+      <div id="boss-cutin" class="boss-cutin hidden">
+        <div class="boss-cutin-slash"></div>
+        <img id="boss-cutin-img" class="boss-cutin-img" src="/assets/portraits/boss_dragon_portrait.png" alt="Boss Portrait" />
+        <div class="boss-cutin-meta">
+          <span class="boss-cutin-tag">✦ BOSS 降临 · 透明线稿立绘</span>
+          <strong id="boss-cutin-name">50层主宰 · 白紫龙娘</strong>
+          <span id="boss-cutin-sub">秘阵 I · 广域缺口棱镜环</span>
+        </div>
+      </div>
+
+      <!-- Portrait compact top bar (visible on portrait / narrow viewports) -->
+      <header id="portrait-top" class="portrait-top">
+        <div class="pt-pill">层 <strong id="pt-depth">1</strong><span id="pt-ms" class="muted">/50</span></div>
+        <div class="pt-pill">击破 <strong id="pt-kills">0</strong></div>
+        <div class="pt-pill">擦弹 <strong id="pt-graze">×1.00</strong></div>
+        <div class="pt-actions">
+          <button id="pt-focus-btn" class="mini-btn" title="按住低速精准">精准</button>
+          <button id="pt-stats-btn" class="mini-btn" title="战绩与设置">⚙</button>
+          <button id="pt-mute-btn" class="mini-btn" title="静音/开启音效">🔊</button>
+          <button id="pt-panel-btn" class="mini-btn accent">面板</button>
+        </div>
+      </header>
+
+      <!-- Left Docked Wing (Desktop cosmic wing / Portrait slide-over) -->
+      <aside id="left-wing" class="hud-wing left-wing">
+        <div class="panel-card">
+          <div class="panel-head">
+            <span class="panel-title">模式与军械库</span>
+            <div class="mode-switch">
+              <button id="btn-mode-sandbox" class="seg-btn active">实验室</button>
+              <button id="btn-mode-arcade" class="seg-btn">无尽推进</button>
+            </div>
+          </div>
+
+          <div id="sandbox-level-row" class="slider-row">
+            <label>武器等级 <strong id="lbl-sandbox-lv">Lv.15</strong></label>
+            <input id="rng-sandbox-lv" type="range" min="1" max="50" value="15" />
+          </div>
+
+          <div id="arcade-preset-row" class="preset-row hidden">
+            <span class="preset-label">自动成长策略</span>
+            <div class="preset-btns">
+              <button data-preset="prism_tesla" class="mini-btn preset-btn active">棱镜磁暴</button>
+              <button data-preset="balanced" class="mini-btn preset-btn">均衡</button>
+              <button data-preset="offense" class="mini-btn preset-btn">全攻</button>
+              <button data-preset="afk_defense" class="mini-btn preset-btn">挂机生存</button>
+            </div>
+            <div class="auto-brief">
+              <div class="auto-brief-line"><span id="lbl-auto-last">等待首笔自动投资…</span></div>
+              <div class="auto-brief-line muted"><span id="lbl-auto-next">自动均衡升级中</span></div>
+              <div class="bar-track auto-save-track"><div id="bar-auto-save" class="bar-fill save-fill"></div></div>
+            </div>
+          </div>
+
+          <div class="quick-row">
+            <button id="btn-all-on" class="mini-btn accent">全武器满开</button>
+            <button id="btn-prism-tesla" class="mini-btn gold">棱镜+磁暴</button>
+            <button id="btn-astral-all" class="mini-btn pink">绮梦弹幕海</button>
+          </div>
+
+          <div class="filter-row">
+            <button data-wcat="all" class="mini-btn wcat-btn active">全部(12)</button>
+            <button data-wcat="signature" class="mini-btn wcat-btn">招牌</button>
+            <button data-wcat="astral" class="mini-btn wcat-btn">绮梦</button>
+            <button data-wcat="classic" class="mini-btn wcat-btn">经典</button>
+          </div>
+
+          <div id="weapon-list" class="weapon-list"></div>
+        </div>
+      </aside>
+
+      <!-- Right Docked Wing (Desktop cosmic wing / Portrait slide-over) -->
+      <aside id="right-wing" class="hud-wing right-wing">
+        <div class="panel-card">
+          <div class="panel-head">
+            <span class="panel-title">战况与里程碑</span>
+            <div class="head-btns">
+              <button id="btn-pause" class="mini-btn">暂停</button>
+              <button id="btn-mute" class="mini-btn">🔊</button>
+            </div>
+          </div>
+
+          <div class="stats-grid">
+            <div class="stat-box">
+              <span class="stat-label">无尽深度</span>
+              <span id="val-depth" class="stat-val cyan">1</span>
+              <span id="val-milestone" class="stat-sub">目标 50 层</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">实时 DPS</span>
+              <span id="val-dps" class="stat-val gold">0</span>
+              <span id="val-gp" class="stat-sub">GP 0</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">极险擦弹</span>
+              <span id="val-graze" class="stat-val pink">×1.00</span>
+              <span id="val-graze-cnt" class="stat-sub">0 次</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">同屏规模</span>
+              <span id="val-scale" class="stat-val">0</span>
+              <span id="val-beams" class="stat-sub">光束/雷 0</span>
+            </div>
+          </div>
+
+          <div class="bars-block">
+            <div class="bar-row">
+              <span>护盾</span>
+              <div class="bar-track"><div id="bar-shield" class="bar-fill shield-fill"></div></div>
+            </div>
+            <div class="bar-row">
+              <span>防线</span>
+              <div class="bar-track"><div id="bar-hp" class="bar-fill hp-fill"></div></div>
+            </div>
+            <div class="bar-row">
+              <span>秘仪</span>
+              <div class="bar-track"><div id="bar-overdrive" class="bar-fill od-fill"></div></div>
+            </div>
+          </div>
+
+          <div class="quick-row">
+            <button id="btn-overdrive" class="mini-btn pink">秘仪超载 [Space]</button>
+            <button id="btn-auto-od" class="mini-btn active">自动秘仪: 开</button>
+            <button id="btn-evolution" class="mini-btn gold">进化三选一 ◆0/3</button>
+            <button id="btn-evo-mode" class="mini-btn" title="切换无尽模式进化处理方式：自动弹窗 / 挂机自动托管 / 手动开启">进化: 弹窗</button>
+          </div>
+          <div class="quick-row">
+            <button id="btn-open-stats" class="mini-btn cyan-outline">📊 战绩 / DPS</button>
+            <button id="btn-open-lab" class="mini-btn gold">🧪 刷怪实验室</button>
+            <button id="btn-open-art" class="mini-btn pink">🎨 角色线稿</button>
+            <button id="btn-open-settings" class="mini-btn">⚙ 设置</button>
+          </div>
+          <div id="buff-strip" class="buff-strip"></div>
+        </div>
+
+        <div class="panel-card synergy-card">
+          <div class="panel-head">
+            <span class="panel-title">跨武器共鸣组合（8条）</span>
+            <span id="lbl-save-status" class="muted" style="font-size:10px;">自动存档就绪</span>
+          </div>
+          <div id="synergy-list" class="synergy-list"></div>
+          <div class="hint-foot">
+            WASD/方向键/拖拽移动 · <strong>按住 Shift 精准低速 + 显判定点</strong> · 站桩亦可稳推
+          </div>
+        </div>
+      </aside>
+
+      <!-- Portrait Bottom Quick Strip -->
+      <footer id="portrait-bottom" class="portrait-bottom">
+        <button id="pb-overdrive" class="mini-btn pink">秘仪超载</button>
+        <button id="pb-prism-tesla" class="mini-btn gold">棱镜+磁暴</button>
+        <button id="pb-all-on" class="mini-btn accent">全武器</button>
+        <button id="pb-boss" class="mini-btn">刷Boss</button>
+      </footer>
+
+      <!-- Unified Utility Drawer Modal: Stats & DPS Breakdown / Lab Spawner / Settings -->
+      <div id="utility-modal" class="evo-overlay hidden">
+        <div class="util-panel">
+          <div class="util-head">
+            <div class="util-tabs">
+              <button data-utab="stats" class="seg-btn util-tab active">📊 武器DPS与战绩</button>
+              <button data-utab="lab" class="seg-btn util-tab">🧪 怪物演出实验室</button>
+              <button data-utab="art" class="seg-btn util-tab">🎨 角色线稿预览</button>
+              <button data-utab="settings" class="seg-btn util-tab">⚙ 音效·画质·触控</button>
+            </div>
+            <button id="btn-close-util" class="mini-btn">✕ 关闭</button>
+          </div>
+
+          <div id="utab-stats" class="util-body">
+            <div class="career-grid">
+              <div class="stat-box">
+                <span class="stat-label">历史最高深度</span>
+                <span id="stat-max-depth" class="stat-val cyan">1</span>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">最高擦弹次数</span>
+                <span id="stat-max-graze" class="stat-val pink">0</span>
+              </div>
+              <div class="stat-box">
+                <span class="stat-label">累计总击破</span>
+                <span id="stat-total-kills" class="stat-val gold">0</span>
+              </div>
+            </div>
+            <div class="milestone-wall" id="milestone-wall"></div>
+            <div class="dps-section-title">本局 12 系武器输出占比榜</div>
+            <div id="weapon-dps-list" class="dps-list"></div>
+          </div>
+
+          <div id="utab-lab" class="util-body hidden">
+            <div class="quick-row">
+              <button data-spawn="mixed" class="mini-btn spawn-btn active">混合波</button>
+              <button data-spawn="swarm" class="mini-btn spawn-btn">蜂群蛇潮</button>
+              <button data-spawn="shield_sniper" class="mini-btn spawn-btn">盾墙狙击</button>
+              <button data-spawn="portal_blink" class="mini-btn spawn-btn">传送瞬影</button>
+              <button data-spawn="elite" class="mini-btn spawn-btn">三精英(带词条)</button>
+              <button data-spawn="boss" class="mini-btn spawn-btn">50层Boss</button>
+              <button data-spawn="boss100" class="mini-btn spawn-btn">百层Boss</button>
+              <button data-spawn="boss150" class="mini-btn spawn-btn">150层Boss</button>
+              <button data-spawn="boss200" class="mini-btn spawn-btn">200层终主</button>
+              <button data-spawn="dummies" class="mini-btn spawn-btn">折光靶阵</button>
+            </div>
+            <div id="sandbox-hp-row" class="slider-row">
+              <label>敌人坦度 <strong id="lbl-hp-scale">1×</strong></label>
+              <div class="speed-btns">
+                <button data-hpscale="0.5" class="mini-btn hp-btn">0.5×</button>
+                <button data-hpscale="1" class="mini-btn hp-btn active">1×</button>
+                <button data-hpscale="3" class="mini-btn hp-btn">3×</button>
+                <button data-hpscale="10" class="mini-btn hp-btn">10×</button>
+              </div>
+            </div>
+            <div class="slider-row">
+              <label>时间流速 <strong id="lbl-speed">1.0×</strong></label>
+              <div class="speed-btns">
+                <button data-spd="0.25" class="mini-btn spd-btn">0.25×</button>
+                <button data-spd="0.5" class="mini-btn spd-btn">0.5×</button>
+                <button data-spd="1" class="mini-btn spd-btn active">1×</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="utab-art" class="util-body hidden">
+            <div class="art-preview-controls">
+              <button id="btn-art-toggle-sprites" class="mini-btn active">线稿精灵: 开</button>
+              <button id="btn-art-toggle-backdrop" class="mini-btn active">底壳衬底: 暗色半透明 (防穿帮)</button>
+              <button id="btn-art-spawn-boss" class="mini-btn pink">✦ 召唤白紫龙娘 Boss + 登场立绘</button>
+            </div>
+            <div class="art-showcase-grid">
+              <div class="art-card cyan">
+                <div class="art-card-head">
+                  <strong>主角 · Q版鲸鱼娘</strong>
+                  <span class="art-tag">冰蓝星穹线稿</span>
+                </div>
+                <div class="art-stage portrait-stage">
+                  <img src="/assets/portraits/player_whale_portrait.png" alt="鲸鱼娘透明线稿立绘" />
+                  <span class="art-caption">精细透明线稿立绘</span>
+                </div>
+                <div class="art-sprite-strip">
+                  <div class="art-sprite-box">
+                    <img class="sprite-real-player" src="/assets/sprites/player_whale_sprite.png" alt="鲸鱼娘局内精灵" />
+                    <span>局内实寸 (~64px)</span>
+                  </div>
+                  <div class="art-sprite-box">
+                    <img class="sprite-zoom-player" src="/assets/sprites/player_whale_sprite.png" alt="鲸鱼娘放大精灵" />
+                    <span>2× 特征细节 (鲸耳/呆毛/鲸鱼徽章/尾鳍)</span>
+                  </div>
+                </div>
+              </div>
+              <div class="art-card violet">
+                <div class="art-card-head">
+                  <strong>Boss · Q版白紫龙娘</strong>
+                  <span class="art-tag">白紫全息线稿</span>
+                </div>
+                <div class="art-stage portrait-stage">
+                  <img src="/assets/portraits/boss_dragon_portrait.png" alt="白紫龙娘透明线稿立绘" />
+                  <span class="art-caption">Boss 登场精细线稿立绘</span>
+                </div>
+                <div class="art-sprite-strip">
+                  <div class="art-sprite-box">
+                    <img class="sprite-real-boss" src="/assets/sprites/boss_dragon_sprite.png" alt="白紫龙娘局内精灵" />
+                    <span>局内实寸 (~135px)</span>
+                  </div>
+                  <div class="art-sprite-box">
+                    <img class="sprite-zoom-boss" src="/assets/sprites/boss_dragon_sprite.png" alt="白紫龙娘细节精灵" />
+                    <span>特征 (龙角/花结发饰/蝠翼/鳞尾/白眼)</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="utab-settings" class="util-body hidden">
+            <div class="slider-row">
+              <label>画质档位 <strong id="lbl-quality">高</strong></label>
+              <div class="speed-btns">
+                <button data-quality="low" class="mini-btn quality-btn">低</button>
+                <button data-quality="medium" class="mini-btn quality-btn">中</button>
+                <button data-quality="high" class="mini-btn quality-btn active">高</button>
+              </div>
+            </div>
+            <div class="quick-row">
+              <button id="btn-lineart-sprites" class="mini-btn active">线稿精灵通道: 开</button>
+              <button id="btn-sprite-backdrop" class="mini-btn active">半透明底壳衬底: 开</button>
+              <button id="btn-bloom-toggle" class="mini-btn active">选择性辉光: 开</button>
+              <button id="btn-float-text" class="mini-btn active">伤害飘字: 开</button>
+              <button id="btn-always-hitbox" class="mini-btn">常显判定点: 关</button>
+            </div>
+            <div class="slider-row">
+              <label>怪物透显度（穿透弹幕） <strong id="lbl-enemy-vis">48%</strong></label>
+              <input id="rng-enemy-vis" type="range" min="30" max="80" value="48" />
+            </div>
+            <div class="slider-row">
+              <label>己方弹幕存在感（拉满原亮度） <strong id="lbl-opacity">100%</strong></label>
+              <input id="rng-opacity" type="range" min="15" max="100" value="100" />
+            </div>
+            <div class="slider-row">
+              <label>光束与特效强度 <strong id="lbl-fx-intensity">100%</strong></label>
+              <input id="rng-fx-intensity" type="range" min="25" max="100" value="100" />
+            </div>
+            <div class="slider-row">
+              <label>拖拽/触控灵敏度 <strong id="lbl-drag-sens">1.0×</strong></label>
+              <input id="rng-drag-sens" type="range" min="60" max="200" value="100" />
+            </div>
+            <div class="slider-row">
+              <label>BGM 音量 <strong id="lbl-bgm-vol">36%</strong></label>
+              <input id="rng-bgm-vol" type="range" min="0" max="100" value="36" />
+            </div>
+            <div class="slider-row">
+              <label>SFX 音量 <strong id="lbl-sfx-vol">44%</strong></label>
+              <input id="rng-sfx-vol" type="range" min="0" max="100" value="44" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Special Evolution 3-Choice Modal (Pauses combat cleanly; supports 1/2/3, mouse, touch!) -->
+      <div id="evolution-modal" class="evo-overlay hidden">
+        <div class="evo-panel">
+          <div class="evo-head">
+            <span class="evo-badge">✦ 特殊进化三选一（按 1 / 2 / 3 或点击选择）</span>
+            <h2>选择一项晋升路线或永久增幅</h2>
+          </div>
+          <div id="evo-cards" class="evo-cards"></div>
+        </div>
+      </div>
+
+      <!-- Clean Start Overlay (unlocks WebAudio + lets user pick Sandbox vs Endless immediately) -->
+      <div id="start-overlay" class="start-overlay">
+        <div class="start-card">
+          <div class="start-badge">12系奇观武器 × 8跨武器共鸣 × 50/100/150/200层秘阵Boss × 丝带拖尾</div>
+          <h1>幻想棱镜 · 增量弹幕</h1>
+          <p class="start-desc">
+            多级棱镜折射激光网 × 高压分形磁暴雷柱 × 和风绮丽满屏几何弹幕<br />
+            纯无尽 50/100/150/200 层里程碑 · 站桩可稳推 · <strong>Shift 精准擦弹</strong> 极速爆发 · 动态演进街机 BGM
+          </p>
+          <div class="start-actions">
+            <button id="start-continue" class="primary-btn emerald hidden">继续上次无尽进度</button>
+            <button id="start-sandbox" class="primary-btn gold">进入特效实验室（立刻体验满屏棱镜/磁暴/花瓣）</button>
+            <button id="start-arcade" class="primary-btn cyan">开始全新无尽推进（从深度 1 滚雪球）</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

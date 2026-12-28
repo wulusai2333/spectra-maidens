@@ -1,0 +1,26 @@
+{
+  "name": "prism-danmaku",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "description": "绮梦和风几何弹幕 × 纯爽无尽增量游戏（六轴正交解耦框架）",
+  "packageManager": "pnpm@11.21.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @danmaku/web dev",
+    "build": "pnpm --filter @danmaku/web build",
+    "preview": "pnpm --filter @danmaku/web preview",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "check:boundaries": "node tools/check-boundaries.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.2.5",
+    "vitest": "^3.1.1"
+  }
+}
