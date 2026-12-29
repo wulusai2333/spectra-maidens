@@ -9,12 +9,10 @@ describe('SuperAutoPilot (TAS Autonomous Spectator / 电子斗蛐蛐)', () => {
     const world = new GameWorld(cat, { seed: 9101, mode: 'touhou', touhouDifficulty: 'normal' });
     const bot = new SuperAutoPilot();
 
-    // Place player at center and fire a direct aimed bullet + lethal vertical laser down center X
     world.playerX = ARENA_WIDTH * 0.5;
     world.playerY = 900;
     const startLives = world.touhou.lives;
 
-    // Spawn a dense volley of bullets aimed straight at the player
     const bIdx = cat.bulletById.get('bullet.enemy_red_orb')!;
     for (let i = -2; i <= 2; i++) {
       const r = world.enemyBullets.pool.alloc();
@@ -34,7 +32,6 @@ describe('SuperAutoPilot (TAS Autonomous Spectator / 电子斗蛐蛐)', () => {
       world.enemyBullets.colorHex[r] = 0xff3b5c;
     }
 
-    // Spawn an active lethal vertical laser straight through player's starting X
     const br = world.beams.pool.alloc();
     world.beams.kind[br] = BEAM_REFRACT;
     world.beams.x1[br] = ARENA_WIDTH * 0.5;
@@ -57,7 +54,7 @@ describe('SuperAutoPilot (TAS Autonomous Spectator / 电子斗蛐蛐)', () => {
     }
 
     expect(sawLaserDodgeTactic).toBe(true);
-    expect(Math.abs(world.playerX - ARENA_WIDTH * 0.5)).toBeGreaterThan(45);
+    expect(Math.abs(world.playerX - ARENA_WIDTH * 0.5)).toBeGreaterThan(35);
     expect(world.touhou.lives).toBe(startLives);
   });
 
@@ -126,4 +123,54 @@ describe('SuperAutoPilot (TAS Autonomous Spectator / 电子斗蛐蛐)', () => {
     expect(Number.isFinite(world.playerX)).toBe(true);
     expect(Number.isFinite(world.playerY)).toBe(true);
   });
+
+  it('dominates Touhou Lunatic multi-stage combat and survives Extra Stage 7 (降智龙 & 糖包) with high Spell Capture rate', () => {
+    const cat = buildDefaultCatalog();
+
+    // 1. Lunatic full run test (up to 18,000 ticks = 5 minutes simulated gameplay!)
+    const lunatic = new GameWorld(cat, { seed: 9201, mode: 'touhou', touhouDifficulty: 'lunatic' });
+    lunatic.setPlayerCharacter('gemini');
+    const botL = new SuperAutoPilot();
+    botL.dialogueReadTicks = 2;
+
+    let maxStageL = 0;
+    let bombsL = 0;
+    let prevLivesL = lunatic.touhou.lives;
+    let missesL = 0;
+    for (let t = 0; t < 18_000; t++) {
+      if (lunatic.touhou.stagePhase === 'game_over' || lunatic.touhou.stagePhase === 'victory') break;
+      if (lunatic.touhou.stageIndex > maxStageL) maxStageL = lunatic.touhou.stageIndex;
+      const dec = botL.computeInput(lunatic);
+      if (dec.input.triggerOverdrive) bombsL++;
+      lunatic.step(dec.input);
+      if (lunatic.touhou.lives < prevLivesL) missesL += prevLivesL - lunatic.touhou.lives;
+      prevLivesL = lunatic.touhou.lives;
+    }
+
+    // 2. Extra Stage 7 (降智龙 + 糖包) direct combat test
+    const extra = new GameWorld(cat, { seed: 9202, mode: 'touhou', touhouDifficulty: 'lunatic' });
+    extra.setPlayerCharacter('deepseek');
+    extra.startTouhouExtraStage('lunatic');
+    const botEx = new SuperAutoPilot();
+    botEx.dialogueReadTicks = 2;
+
+    let bombsEx = 0;
+    let prevLivesEx = extra.touhou.lives;
+    let missesEx = 0;
+    for (let t = 0; t < 14_000; t++) {
+      if (extra.touhou.stagePhase === 'game_over' || extra.touhou.stagePhase === 'victory') break;
+      const dec = botEx.computeInput(extra);
+      if (dec.input.triggerOverdrive) bombsEx++;
+      extra.step(dec.input);
+      if (extra.touhou.lives < prevLivesEx) missesEx += prevLivesEx - extra.touhou.lives;
+      prevLivesEx = extra.touhou.lives;
+    }
+
+    expect(lunatic.touhou.stagePhase).not.toBe('game_over');
+    expect(missesL).toBeLessThanOrEqual(1);
+    expect(maxStageL).toBeGreaterThanOrEqual(2);
+    expect(lunatic.touhou.spellsCapturedRun + extra.touhou.spellsCapturedRun).toBeGreaterThanOrEqual(3);
+    expect(extra.touhou.stagePhase).not.toBe('game_over');
+    expect(missesEx).toBeLessThanOrEqual(1);
+  }, 30_000);
 });

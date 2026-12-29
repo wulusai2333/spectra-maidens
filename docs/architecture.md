@@ -124,5 +124,5 @@ flowchart TB
 | `pnpm check:boundaries` | 分层依赖与 `packages/core` 零领域词校验 |
 | `pnpm check:assets` | `pixel-roster.json`（18 角色 / 54 精灵 / 54 动图 / 立绘）与 `rig-manifest.json` 零断链校验 |
 | `pnpm typecheck` | 全仓 TypeScript 严格类型检查 |
-| `pnpm test` | Vitest 全量自动化回归（当前 `14` 文件 / `70` 用例，含确定性双跑、超级 AI 观战代打、18 自机 ±15% DPS 门禁、1–200 层双 Bot 压测与性能压测） |
+| `pnpm test` | Vitest 全量自动化回归（当前 `14` 文件 / `71` 用例，含确定性双跑、Lunatic/Extra 7 超级 AI 观战代打、18 自机 ±15% DPS 门禁、1–200 层双 Bot 压测与性能压测） |
 | `pnpm build` | Vite 生产构建（输出 `apps/web/dist`） |

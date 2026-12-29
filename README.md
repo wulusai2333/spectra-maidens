@@ -46,7 +46,7 @@ pnpm dev                 # 启动 Vite 开发服（默认 http://127.0.0.1:5173/
 pnpm check:boundaries    # 架构分层边界检查（core 零领域词 / engine 不依赖 content / 渲染音频只读）
 pnpm check:assets        # 全员 18×3 静态精灵 + 54 动态表 + 立绘零断链校验
 pnpm typecheck           # 全仓 TypeScript 严格类型检查
-pnpm test                # 运行 Vitest 全量自动化单测（14 文件 / 70 用例）
+pnpm test                # 运行 Vitest 全量自动化单测（14 文件 / 71 用例）
 pnpm build               # 生产构建（输出至 apps/web/dist）
 pnpm pack:offline        # 打出 ~8MB 绿色免安装离线包（含零依赖 双击开玩.bat，输出至 release/）
 ```
