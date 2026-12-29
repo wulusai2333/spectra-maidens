@@ -23,17 +23,27 @@
       "slotKey": "SPRITE_AVATAR_A",
       "assetId": "player_whale",
       "displayName": "星穹鲸鱼娘",
-      "renderMode": "atlas_rig_with_fallback",
-      "fallbackTexture": "/assets/sprites/player_whale_sprite.png",
+      "renderMode": "fallback_only",
+      "fallbackTexture": "/assets/sprites/player_whale_pixel.png",
       "atlasTexture": "/assets/sprites/player_whale_atlas.png",
       "atlasSize": [1024, 1024],
       "baseMetrics": {
-        "halfH": 48,
-        "hoverBobAmp": 2.4,
+        "halfH": 52,
+        "hoverBobAmp": 2.6,
         "hoverFreqRad": 4.2,
-        "tiltGain": 0.9,
-        "normalAlpha": 0.98,
-        "focusAlpha": 0.86
+        "tiltGain": 0.85,
+        "normalAlpha": 0.99,
+        "focusAlpha": 0.88,
+        "pixelArt": true,
+        "visualOffsetX": 0.075,
+        "visualOffsetY": -0.18,
+        "breathScaleAmp": 0.025,
+        "breathFreqRad": 4.6,
+        "afterimageHex": 6279935,
+        "afterimageAlpha": 1.0,
+        "magicCircleRadius": 76,
+        "magicCircleCoreHex": 14743551,
+        "magicCircleRimHex": 5161215
       },
       "parts": [
         {
@@ -214,16 +224,23 @@
       "slotKey": "SPRITE_MAJOR_A",
       "assetId": "boss_dragon",
       "displayName": "白紫龙娘",
-      "renderMode": "atlas_rig_with_fallback",
-      "fallbackTexture": "/assets/sprites/boss_dragon_sprite.png",
+      "renderMode": "fallback_only",
+      "fallbackTexture": "/assets/sprites/boss_dragon_pixel.png",
       "atlasTexture": "/assets/sprites/boss_dragon_atlas.png",
       "atlasSize": [1024, 1024],
       "baseMetrics": {
-        "halfHMultiplier": 1.32,
+        "halfHMultiplier": 1.12,
         "hoverBobAmp": 5.5,
         "hoverFreqRad": 2.5,
         "swayRotAmp": 0.05,
-        "swayFreqRad": 1.45
+        "swayFreqRad": 1.45,
+        "pixelArt": true,
+        "visualOffsetX": 0.0,
+        "visualOffsetY": 0.0,
+        "breathScaleAmp": 0.024,
+        "breathFreqRad": 3.6,
+        "afterimageHex": 13936127,
+        "afterimageAlpha": 1.0
       },
       "parts": [
         {

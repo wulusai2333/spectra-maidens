@@ -1,0 +1,688 @@
+{
+  "schemaVersion": 3,
+  "spriteSizePx": 80,
+  "tiers": {
+    "q": {
+      "label": "Q版（二头身）",
+      "count": 18
+    },
+    "chibi": {
+      "label": "少女版",
+      "count": 18
+    },
+    "adult": {
+      "label": "成女版（正常比例）",
+      "count": 18
+    }
+  },
+  "portraitCount": 18,
+  "sheetCount": 54,
+  "characters": [
+    {
+      "id": "deepseek",
+      "name": "DeepSeek 鲸鱼娘",
+      "sprite": "/assets/sprites/roster/q/deepseek_q.png",
+      "portrait": "/assets/portraits/roster/deepseek.webp",
+      "portraits": {
+        "q": "/assets/portraits/roster/q/deepseek.webp",
+        "chibi": "/assets/portraits/roster/chibi/deepseek.webp",
+        "adult": "/assets/portraits/roster/adult/deepseek.webp"
+      },
+      "defaultTier": "q",
+      "variants": {
+        "q": "/assets/sprites/roster/q/deepseek_q.png",
+        "chibi": "/assets/sprites/roster/chibi/deepseek_chibi.png",
+        "adult": "/assets/sprites/roster/adult/deepseek_adult.png"
+      },
+      "sizePx": 80,
+      "pixelArt": true,
+      "visualOffsetX": 0.0,
+      "visualOffsetY": 0.0,
+      "breathScaleAmp": 0.025,
+      "breathFreqRad": 4.4,
+      "afterimageHex": 6279935,
+      "afterimageAlpha": 1.0,
+      "magicCircleRadius": 76,
+      "magicCircleCoreHex": 14743551,
+      "magicCircleRimHex": 5161215,
+      "sheets": {
+        "q": "/assets/sprites/roster/sheets/q/deepseek_q_sheet.png",
+        "chibi": "/assets/sprites/roster/sheets/chibi/deepseek_chibi_sheet.png",
+        "adult": "/assets/sprites/roster/sheets/adult/deepseek_adult_sheet.png"
+      },
+      "sheetGrid": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": "gpt",
+      "name": "GPT 白紫龙娘",
+      "sprite": "/assets/sprites/roster/q/gpt_q.png",
+      "portrait": "/assets/portraits/roster/gpt.webp",
+      "portraits": {
+        "q": "/assets/portraits/roster/q/gpt.webp",
+        "chibi": "/assets/portraits/roster/chibi/gpt.webp",
+        "adult": "/assets/portraits/roster/adult/gpt.webp"
+      },
+      "defaultTier": "q",
+      "variants": {
+        "q": "/assets/sprites/roster/q/gpt_q.png",
+        "chibi": "/assets/sprites/roster/chibi/gpt_chibi.png",
+        "adult": "/assets/sprites/roster/adult/gpt_adult.png"
+      },
+      "sizePx": 80,
+      "pixelArt": true,
+      "visualOffsetX": 0.0,
+      "visualOffsetY": 0.0,
+      "breathScaleAmp": 0.025,
+      "breathFreqRad": 4.4,
+      "afterimageHex": 13936127,
+      "afterimageAlpha": 1.0,
+      "magicCircleRadius": 76,
+      "magicCircleCoreHex": 16445695,
+      "magicCircleRimHex": 12815103,
+      "sheets": {
+        "q": "/assets/sprites/roster/sheets/q/gpt_q_sheet.png",
+        "chibi": "/assets/sprites/roster/sheets/chibi/gpt_chibi_sheet.png",
+        "adult": "/assets/sprites/roster/sheets/adult/gpt_adult_sheet.png"
+      },
+      "sheetGrid": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": "claude",
+      "name": "Claude 橘发娘",
+      "sprite": "/assets/sprites/roster/q/claude_q.png",
+      "portrait": "/assets/portraits/roster/claude.webp",
+      "portraits": {
+        "q": "/assets/portraits/roster/q/claude.webp",
+        "chibi": "/assets/portraits/roster/chibi/claude.webp",
+        "adult": "/assets/portraits/roster/adult/claude.webp"
+      },
+      "defaultTier": "q",
+      "variants": {
+        "q": "/assets/sprites/roster/q/claude_q.png",
+        "chibi": "/assets/sprites/roster/chibi/claude_chibi.png",
+        "adult": "/assets/sprites/roster/adult/claude_adult.png"
+      },
+      "sizePx": 80,
+      "pixelArt": true,
+      "visualOffsetX": 0.0,
+      "visualOffsetY": 0.0,
+      "breathScaleAmp": 0.025,
+      "breathFreqRad": 4.4,
+      "afterimageHex": 16755568,
+      "afterimageAlpha": 1.0,
+      "magicCircleRadius": 76,
+      "magicCircleCoreHex": 16774118,
+      "magicCircleRimHex": 16749645,
+      "sheets": {
+        "q": "/assets/sprites/roster/sheets/q/claude_q_sheet.png",
+        "chibi": "/assets/sprites/roster/sheets/chibi/claude_chibi_sheet.png",
+        "adult": "/assets/sprites/roster/sheets/adult/claude_adult_sheet.png"
+      },
+      "sheetGrid": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini 紫发猫耳",
+      "sprite": "/assets/sprites/roster/q/gemini_q.png",
+      "portrait": "/assets/portraits/roster/gemini.webp",
+      "portraits": {
+        "q": "/assets/portraits/roster/q/gemini.webp",
+        "chibi": "/assets/portraits/roster/chibi/gemini.webp",
+        "adult": "/assets/portraits/roster/adult/gemini.webp"
+      },
+      "defaultTier": "q",
+      "variants": {
+        "q": "/assets/sprites/roster/q/gemini_q.png",
+        "chibi": "/assets/sprites/roster/chibi/gemini_chibi.png",
+        "adult": "/assets/sprites/roster/adult/gemini_adult.png"
+      },
+      "sizePx": 80,
+      "pixelArt": true,
+      "visualOffsetX": 0.0,
+      "visualOffsetY": 0.0,
+      "breathScaleAmp": 0.025,
+      "breathFreqRad": 4.4,
+      "afterimageHex": 11900671,
+      "afterimageAlpha": 1.0,
+      "magicCircleRadius": 76,
+      "magicCircleCoreHex": 15984895,
+      "magicCircleRimHex": 10451690,
+      "sheets": {
+        "q": "/assets/sprites/roster/sheets/q/gemini_q_sheet.png",
+        "chibi": "/assets/sprites/roster/sheets/chibi/gemini_chibi_sheet.png",
+        "adult": "/assets/sprites/roster/sheets/adult/gemini_adult_sheet.png"
+      },
+      "sheetGrid": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": "qwen",
+      "name": "千问 Qwen 执扇娘",
+      "sprite": "/assets/sprites/roster/q/qwen_q.png",
+      "portrait": "/assets/portraits/roster/qwen.webp",
+      "portraits": {
+        "q": "/assets/portraits/roster/q/qwen.webp",
+        "chibi": "/assets/portraits/roster/chibi/qwen.webp",
+        "adult": "/assets/portraits/roster/adult/qwen.webp"
+      },
+      "defaultTier": "q",
+      "variants": {
+        "q": "/assets/sprites/roster/q/qwen_q.png",
+        "chibi": "/assets/sprites/roster/chibi/qwen_chibi.png",
+        "adult": "/assets/sprites/roster/adult/qwen_adult.png"
+      },
+      "sizePx": 80,
+      "pixelArt": true,
+      "visualOffsetX": 0.0,
+      "visualOffsetY": 0.0,
+      "breathScaleAmp": 0.025,
+      "breathFreqRad": 4.4,
+      "afterimageHex": 10128639,
+      "afterimageAlpha": 1.0,
+      "magicCircleRadius": 76,
+      "magicCircleCoreHex": 15591934,
+      "magicCircleRimHex": 8154367,
+      "sheets": {
+        "q": "/assets/sprites/roster/sheets/q/qwen_q_sheet.png",
+        "chibi": "/assets/sprites/roster/sheets/chibi/qwen_chibi_sheet.png",
+        "adult": "/assets/sprites/roster/sheets/adult/qwen_adult_sheet.png"
+      },
+      "sheetGrid": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": "kimi",
+      "name": "Kimi 月夜笛娘",
+      "sprite": "/assets/sprites/roster/q/kimi_q.png",
+      "portrait": "/assets/portraits/roster/kimi.webp",
+      "portraits": {
+        "q": "/assets/portraits/roster/q/kimi.webp",
+        "chibi": "/assets/portraits/roster/chibi/kimi.webp",
+        "adult": "/assets/portraits/roster/adult/kimi.webp"
+      },
+      "defaultTier": "q",
+      "variants": {
+        "q": "/assets/sprites/roster/q/kimi_q.png",
+        "chibi": "/assets/sprites/roster/chibi/kimi_chibi.png",
+        "adult": "/assets/sprites/roster/adult/kimi_adult.png"
+      },
+      "sizePx": 80,
+      "pixelArt": true,
+      "visualOffsetX": 0.0,
+      "visualOffsetY": 0.0,
+      "breathScaleAmp": 0.025,
+      "breathFreqRad": 4.4,
+      "afterimageHex": 10405375,
+      "afterimageAlpha": 1.0,
+      "magicCircleRadius": 76,
+      "magicCircleCoreHex": 15726335,
+      "magicCircleRimHex": 6333946,
+      "sheets": {
+        "q": "/assets/sprites/roster/sheets/q/kimi_q_sheet.png",
+        "chibi": "/assets/sprites/roster/sheets/chibi/kimi_chibi_sheet.png",
+        "adult": "/assets/sprites/roster/sheets/adult/kimi_adult_sheet.png"
+      },
+      "sheetGrid": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": "doubao",
+      "name": "豆包",
+      "sprite": "/assets/sprites/roster/q/doubao_q.png",
+      "portrait": "/assets/portraits/roster/doubao.webp",
+      "portraits": {
+        "q": "/assets/portraits/roster/q/doubao.webp",
+        "chibi": "/assets/portraits/roster/chibi/doubao.webp",
+        "adult": "/assets/portraits/roster/adult/doubao.webp"
+      },
+      "defaultTier": "q",
+      "variants": {
+        "q": "/assets/sprites/roster/q/doubao_q.png",
+        "chibi": "/assets/sprites/roster/chibi/doubao_chibi.png",
+        "adult": "/assets/sprites/roster/adult/doubao_adult.png"
+      },
+      "sizePx": 80,
+      "pixelArt": true,
+      "visualOffsetX": 0.0,
+      "visualOffsetY": 0.0,
+      "breathScaleAmp": 0.025,
+      "breathFreqRad": 4.4,
+      "afterimageHex": 16769126,
+      "afterimageAlpha": 1.0,
+      "magicCircleRadius": 76,
+      "magicCircleCoreHex": 16776171,
+      "magicCircleRimHex": 16436245,
+      "sheets": {
+        "q": "/assets/sprites/roster/sheets/q/doubao_q_sheet.png",
+        "chibi": "/assets/sprites/roster/sheets/chibi/doubao_chibi_sheet.png",
+        "adult": "/assets/sprites/roster/sheets/adult/doubao_adult_sheet.png"
+      },
+      "sheetGrid": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": "grok",
+      "name": "Grok 战斧吸血鬼",
+      "sprite": "/assets/sprites/roster/q/grok_q.png",
+      "portrait": "/assets/portraits/roster/grok.webp",
+      "portraits": {
+        "q": "/assets/portraits/roster/q/grok.webp",
+        "chibi": "/assets/portraits/roster/chibi/grok.webp",
+        "adult": "/assets/portraits/roster/adult/grok.webp"
+      },
+      "defaultTier": "q",
+      "variants": {
+        "q": "/assets/sprites/roster/q/grok_q.png",
+        "chibi": "/assets/sprites/roster/chibi/grok_chibi.png",
+        "adult": "/assets/sprites/roster/adult/grok_adult.png"
+      },
+      "sizePx": 80,
+      "pixelArt": true,
+      "visualOffsetX": 0.0,
+      "visualOffsetY": 0.0,
+      "breathScaleAmp": 0.025,
+      "breathFreqRad": 4.4,
+      "afterimageHex": 16739211,
+      "afterimageAlpha": 1.0,
+      "magicCircleRadius": 76,
+      "magicCircleCoreHex": 16770278,
+      "magicCircleRimHex": 16007006,
+      "sheets": {
+        "q": "/assets/sprites/roster/sheets/q/grok_q_sheet.png",
+        "chibi": "/assets/sprites/roster/sheets/chibi/grok_chibi_sheet.png",
+        "adult": "/assets/sprites/roster/sheets/adult/grok_adult_sheet.png"
+      },
+      "sheetGrid": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": "glm",
+      "name": "智谱 GLM 阔耳狐娘",
+      "sprite": "/assets/sprites/roster/q/glm_q.png",
+      "portrait": "/assets/portraits/roster/glm.webp",
+      "portraits": {
+        "q": "/assets/portraits/roster/q/glm.webp",
+        "chibi": "/assets/portraits/roster/chibi/glm.webp",
+        "adult": "/assets/portraits/roster/adult/glm.webp"
+      },
+      "defaultTier": "q",
+      "variants": {
+        "q": "/assets/sprites/roster/q/glm_q.png",
+        "chibi": "/assets/sprites/roster/chibi/glm_chibi.png",
+        "adult": "/assets/sprites/roster/adult/glm_adult.png"
+      },
+      "sizePx": 80,
+      "pixelArt": true,
+      "visualOffsetX": 0.0,
+      "visualOffsetY": 0.0,
+      "breathScaleAmp": 0.025,
+      "breathFreqRad": 4.4,
+      "afterimageHex": 10859772,
+      "afterimageAlpha": 1.0,
+      "magicCircleRadius": 76,
+      "magicCircleCoreHex": 15659775,
+      "magicCircleRimHex": 8490232,
+      "sheets": {
+        "q": "/assets/sprites/roster/sheets/q/glm_q_sheet.png",
+        "chibi": "/assets/sprites/roster/sheets/chibi/glm_chibi_sheet.png",
+        "adult": "/assets/sprites/roster/sheets/adult/glm_adult_sheet.png"
+      },
+      "sheetGrid": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": "minimax",
+      "name": "MiniMax 记者海螺娘",
+      "sprite": "/assets/sprites/roster/q/minimax_q.png",
+      "portrait": "/assets/portraits/roster/minimax.webp",
+      "portraits": {
+        "q": "/assets/portraits/roster/q/minimax.webp",
+        "chibi": "/assets/portraits/roster/chibi/minimax.webp",
+        "adult": "/assets/portraits/roster/adult/minimax.webp"
+      },
+      "defaultTier": "q",
+      "variants": {
+        "q": "/assets/sprites/roster/q/minimax_q.png",
+        "chibi": "/assets/sprites/roster/chibi/minimax_chibi.png",
+        "adult": "/assets/sprites/roster/adult/minimax_adult.png"
+      },
+      "sizePx": 80,
+      "pixelArt": true,
+      "visualOffsetX": 0.0,
+      "visualOffsetY": 0.0,
+      "breathScaleAmp": 0.025,
+      "breathFreqRad": 4.4,
+      "afterimageHex": 16744072,
+      "afterimageAlpha": 1.0,
+      "magicCircleRadius": 76,
+      "magicCircleCoreHex": 16770278,
+      "magicCircleRimHex": 16478597,
+      "sheets": {
+        "q": "/assets/sprites/roster/sheets/q/minimax_q_sheet.png",
+        "chibi": "/assets/sprites/roster/sheets/chibi/minimax_chibi_sheet.png",
+        "adult": "/assets/sprites/roster/sheets/adult/minimax_adult_sheet.png"
+      },
+      "sheetGrid": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": "mimo",
+      "name": "小米 MiMo 兔娘",
+      "sprite": "/assets/sprites/roster/q/mimo_q.png",
+      "portrait": "/assets/portraits/roster/mimo.webp",
+      "portraits": {
+        "q": "/assets/portraits/roster/q/mimo.webp",
+        "chibi": "/assets/portraits/roster/chibi/mimo.webp",
+        "adult": "/assets/portraits/roster/adult/mimo.webp"
+      },
+      "defaultTier": "q",
+      "variants": {
+        "q": "/assets/sprites/roster/q/mimo_q.png",
+        "chibi": "/assets/sprites/roster/chibi/mimo_chibi.png",
+        "adult": "/assets/sprites/roster/adult/mimo_adult.png"
+      },
+      "sizePx": 80,
+      "pixelArt": true,
+      "visualOffsetX": 0.0,
+      "visualOffsetY": 0.0,
+      "breathScaleAmp": 0.025,
+      "breathFreqRad": 4.4,
+      "afterimageHex": 16752216,
+      "afterimageAlpha": 1.0,
+      "magicCircleRadius": 76,
+      "magicCircleCoreHex": 16775149,
+      "magicCircleRimHex": 16347926,
+      "sheets": {
+        "q": "/assets/sprites/roster/sheets/q/mimo_q_sheet.png",
+        "chibi": "/assets/sprites/roster/sheets/chibi/mimo_chibi_sheet.png",
+        "adult": "/assets/sprites/roster/sheets/adult/mimo_adult_sheet.png"
+      },
+      "sheetGrid": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": "seed",
+      "name": "Seedance 紫发科技娘",
+      "sprite": "/assets/sprites/roster/q/seed_q.png",
+      "portrait": "/assets/portraits/roster/seed.webp",
+      "portraits": {
+        "q": "/assets/portraits/roster/q/seed.webp",
+        "chibi": "/assets/portraits/roster/chibi/seed.webp",
+        "adult": "/assets/portraits/roster/adult/seed.webp"
+      },
+      "defaultTier": "q",
+      "variants": {
+        "q": "/assets/sprites/roster/q/seed_q.png",
+        "chibi": "/assets/sprites/roster/chibi/seed_chibi.png",
+        "adult": "/assets/sprites/roster/adult/seed_adult.png"
+      },
+      "sizePx": 80,
+      "pixelArt": true,
+      "visualOffsetX": 0.0,
+      "visualOffsetY": 0.0,
+      "breathScaleAmp": 0.025,
+      "breathFreqRad": 4.4,
+      "afterimageHex": 8967423,
+      "afterimageAlpha": 1.0,
+      "magicCircleRadius": 76,
+      "magicCircleCoreHex": 14742270,
+      "magicCircleRimHex": 3718648,
+      "sheets": {
+        "q": "/assets/sprites/roster/sheets/q/seed_q_sheet.png",
+        "chibi": "/assets/sprites/roster/sheets/chibi/seed_chibi_sheet.png",
+        "adult": "/assets/sprites/roster/sheets/adult/seed_adult_sheet.png"
+      },
+      "sheetGrid": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": "mistral",
+      "name": "Mistral 法棍猫猫",
+      "sprite": "/assets/sprites/roster/q/mistral_q.png",
+      "portrait": "/assets/portraits/roster/mistral.webp",
+      "portraits": {
+        "q": "/assets/portraits/roster/q/mistral.webp",
+        "chibi": "/assets/portraits/roster/chibi/mistral.webp",
+        "adult": "/assets/portraits/roster/adult/mistral.webp"
+      },
+      "defaultTier": "q",
+      "variants": {
+        "q": "/assets/sprites/roster/q/mistral_q.png",
+        "chibi": "/assets/sprites/roster/chibi/mistral_chibi.png",
+        "adult": "/assets/sprites/roster/adult/mistral_adult.png"
+      },
+      "sizePx": 80,
+      "pixelArt": true,
+      "visualOffsetX": 0.0,
+      "visualOffsetY": 0.0,
+      "breathScaleAmp": 0.025,
+      "breathFreqRad": 4.4,
+      "afterimageHex": 16752222,
+      "afterimageAlpha": 1.0,
+      "magicCircleRadius": 76,
+      "magicCircleCoreHex": 16775149,
+      "magicCircleRimHex": 16486972,
+      "sheets": {
+        "q": "/assets/sprites/roster/sheets/q/mistral_q_sheet.png",
+        "chibi": "/assets/sprites/roster/sheets/chibi/mistral_chibi_sheet.png",
+        "adult": "/assets/sprites/roster/sheets/adult/mistral_adult_sheet.png"
+      },
+      "sheetGrid": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": "llama",
+      "name": "Llama 羊驼娘",
+      "sprite": "/assets/sprites/roster/q/llama_q.png",
+      "portrait": "/assets/portraits/roster/llama.webp",
+      "portraits": {
+        "q": "/assets/portraits/roster/q/llama.webp",
+        "chibi": "/assets/portraits/roster/chibi/llama.webp",
+        "adult": "/assets/portraits/roster/adult/llama.webp"
+      },
+      "defaultTier": "q",
+      "variants": {
+        "q": "/assets/sprites/roster/q/llama_q.png",
+        "chibi": "/assets/sprites/roster/chibi/llama_chibi.png",
+        "adult": "/assets/sprites/roster/adult/llama_adult.png"
+      },
+      "sizePx": 80,
+      "pixelArt": true,
+      "visualOffsetX": 0.0,
+      "visualOffsetY": 0.0,
+      "breathScaleAmp": 0.025,
+      "breathFreqRad": 4.4,
+      "afterimageHex": 14412542,
+      "afterimageAlpha": 1.0,
+      "magicCircleRadius": 76,
+      "magicCircleCoreHex": 16317180,
+      "magicCircleRimHex": 9684477,
+      "sheets": {
+        "q": "/assets/sprites/roster/sheets/q/llama_q_sheet.png",
+        "chibi": "/assets/sprites/roster/sheets/chibi/llama_chibi_sheet.png",
+        "adult": "/assets/sprites/roster/sheets/adult/llama_adult_sheet.png"
+      },
+      "sheetGrid": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": "hunyuan",
+      "name": "混元 Hunyuan 娘",
+      "sprite": "/assets/sprites/roster/q/hunyuan_q.png",
+      "portrait": "/assets/portraits/roster/hunyuan.webp",
+      "portraits": {
+        "q": "/assets/portraits/roster/q/hunyuan.webp",
+        "chibi": "/assets/portraits/roster/chibi/hunyuan.webp",
+        "adult": "/assets/portraits/roster/adult/hunyuan.webp"
+      },
+      "defaultTier": "q",
+      "variants": {
+        "q": "/assets/sprites/roster/q/hunyuan_q.png",
+        "chibi": "/assets/sprites/roster/chibi/hunyuan_chibi.png",
+        "adult": "/assets/sprites/roster/adult/hunyuan_adult.png"
+      },
+      "sizePx": 80,
+      "pixelArt": true,
+      "visualOffsetX": 0.0,
+      "visualOffsetY": 0.0,
+      "breathScaleAmp": 0.025,
+      "breathFreqRad": 4.4,
+      "afterimageHex": 16743050,
+      "afterimageAlpha": 1.0,
+      "magicCircleRadius": 76,
+      "magicCircleCoreHex": 16773618,
+      "magicCircleRimHex": 16007006,
+      "sheets": {
+        "q": "/assets/sprites/roster/sheets/q/hunyuan_q_sheet.png",
+        "chibi": "/assets/sprites/roster/sheets/chibi/hunyuan_chibi_sheet.png",
+        "adult": "/assets/sprites/roster/sheets/adult/hunyuan_adult_sheet.png"
+      },
+      "sheetGrid": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": "longcat",
+      "name": "美团 LongCat 龙猫",
+      "sprite": "/assets/sprites/roster/q/longcat_q.png",
+      "portrait": "/assets/portraits/roster/longcat.webp",
+      "portraits": {
+        "q": "/assets/portraits/roster/q/longcat.webp",
+        "chibi": "/assets/portraits/roster/chibi/longcat.webp",
+        "adult": "/assets/portraits/roster/adult/longcat.webp"
+      },
+      "defaultTier": "q",
+      "variants": {
+        "q": "/assets/sprites/roster/q/longcat_q.png",
+        "chibi": "/assets/sprites/roster/chibi/longcat_chibi.png",
+        "adult": "/assets/sprites/roster/adult/longcat_adult.png"
+      },
+      "sizePx": 80,
+      "pixelArt": true,
+      "visualOffsetX": 0.0,
+      "visualOffsetY": 0.0,
+      "breathScaleAmp": 0.025,
+      "breathFreqRad": 4.4,
+      "afterimageHex": 16638023,
+      "afterimageAlpha": 1.0,
+      "magicCircleRadius": 76,
+      "magicCircleCoreHex": 16710888,
+      "magicCircleRimHex": 15381256,
+      "sheets": {
+        "q": "/assets/sprites/roster/sheets/q/longcat_q_sheet.png",
+        "chibi": "/assets/sprites/roster/sheets/chibi/longcat_chibi_sheet.png",
+        "adult": "/assets/sprites/roster/sheets/adult/longcat_adult_sheet.png"
+      },
+      "sheetGrid": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": "stepfun",
+      "name": "阶跃星辰 StepFun",
+      "sprite": "/assets/sprites/roster/q/stepfun_q.png",
+      "portrait": "/assets/portraits/roster/stepfun.webp",
+      "portraits": {
+        "q": "/assets/portraits/roster/q/stepfun.webp",
+        "chibi": "/assets/portraits/roster/chibi/stepfun.webp",
+        "adult": "/assets/portraits/roster/adult/stepfun.webp"
+      },
+      "defaultTier": "q",
+      "variants": {
+        "q": "/assets/sprites/roster/q/stepfun_q.png",
+        "chibi": "/assets/sprites/roster/chibi/stepfun_chibi.png",
+        "adult": "/assets/sprites/roster/adult/stepfun_adult.png"
+      },
+      "sizePx": 80,
+      "pixelArt": true,
+      "visualOffsetX": 0.0,
+      "visualOffsetY": 0.0,
+      "breathScaleAmp": 0.025,
+      "breathFreqRad": 4.4,
+      "afterimageHex": 6809849,
+      "afterimageAlpha": 1.0,
+      "magicCircleRadius": 76,
+      "magicCircleCoreHex": 15531775,
+      "magicCircleRimHex": 440020,
+      "sheets": {
+        "q": "/assets/sprites/roster/sheets/q/stepfun_q_sheet.png",
+        "chibi": "/assets/sprites/roster/sheets/chibi/stepfun_chibi_sheet.png",
+        "adult": "/assets/sprites/roster/sheets/adult/stepfun_adult_sheet.png"
+      },
+      "sheetGrid": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": "ernie",
+      "name": "文心一言 ERNIE",
+      "sprite": "/assets/sprites/roster/q/ernie_q.png",
+      "portrait": "/assets/portraits/roster/ernie.webp",
+      "portraits": {
+        "q": "/assets/portraits/roster/q/ernie.webp",
+        "chibi": "/assets/portraits/roster/chibi/ernie.webp",
+        "adult": "/assets/portraits/roster/adult/ernie.webp"
+      },
+      "defaultTier": "q",
+      "variants": {
+        "q": "/assets/sprites/roster/q/ernie_q.png",
+        "chibi": "/assets/sprites/roster/chibi/ernie_chibi.png",
+        "adult": "/assets/sprites/roster/adult/ernie_adult.png"
+      },
+      "sizePx": 80,
+      "pixelArt": true,
+      "visualOffsetX": 0.0,
+      "visualOffsetY": 0.0,
+      "breathScaleAmp": 0.025,
+      "breathFreqRad": 4.4,
+      "afterimageHex": 6333946,
+      "afterimageAlpha": 1.0,
+      "magicCircleRadius": 76,
+      "magicCircleCoreHex": 15726335,
+      "magicCircleRimHex": 2450411,
+      "sheets": {
+        "q": "/assets/sprites/roster/sheets/q/ernie_q_sheet.png",
+        "chibi": "/assets/sprites/roster/sheets/chibi/ernie_chibi_sheet.png",
+        "adult": "/assets/sprites/roster/sheets/adult/ernie_adult_sheet.png"
+      },
+      "sheetGrid": [
+        4,
+        2
+      ]
+    }
+  ]
+}

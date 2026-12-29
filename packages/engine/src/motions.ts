@@ -32,6 +32,57 @@ export function registerBuiltinMotions(registry: ContentRegistry): void {
     t.y[row] = t.y[row]! + t.vy[row]! * ctx.dt;
   });
 
+  // Wall-bouncing hostile danmaku (p0 = bouncesLeft, p1 = recolorHexOnBounce, p2 = speedMulOnBounce)
+  registry.registerBulletMotion('motion.enemy_bounce', (row, t, ctx) => {
+    let nx = t.x[row]! + t.vx[row]! * ctx.dt;
+    let ny = t.y[row]! + t.vy[row]! * ctx.dt;
+    const bounces = t.p0[row]!;
+    if (bounces > 0) {
+      let bounced = false;
+      if (nx <= 18 && t.vx[row]! < 0) {
+        nx = 18;
+        t.vx[row] = -t.vx[row]!;
+        bounced = true;
+      } else if (nx >= ctx.arenaWidth - 18 && t.vx[row]! > 0) {
+        nx = ctx.arenaWidth - 18;
+        t.vx[row] = -t.vx[row]!;
+        bounced = true;
+      }
+      if (ny <= 18 && t.vy[row]! < 0) {
+        ny = 18;
+        t.vy[row] = -t.vy[row]!;
+        bounced = true;
+      }
+      if (bounced) {
+        t.p0[row] = bounces - 1;
+        const speedMul = t.p2[row]! > 0 ? t.p2[row]! : 1.04;
+        t.vx[row] = t.vx[row]! * speedMul;
+        t.vy[row] = t.vy[row]! * speedMul;
+        t.angle[row] = Math.atan2(t.vy[row]!, t.vx[row]!);
+        if (t.p1[row]! > 0) {
+          t.colorHex[row] = t.p1[row]! >>> 0;
+        }
+      }
+    }
+    t.x[row] = nx;
+    t.y[row] = ny;
+  });
+
+  // Accelerating spiral curve for Boss petals/rosettes (p0 = angVel rad/s, p1 = accel px/s^2, p2 = maxSpeed)
+  registry.registerBulletMotion('motion.enemy_curve_accel', (row, t, ctx) => {
+    const turn = t.p0[row]! || 0.72;
+    const accel = t.p1[row]! || 55;
+    const maxSpd = t.p2[row]! || 420;
+    let spd = Math.hypot(t.vx[row]!, t.vy[row]!);
+    spd = Math.min(maxSpd, Math.max(40, spd + accel * ctx.dt));
+    const a = t.angle[row]! + turn * ctx.dt;
+    t.angle[row] = a;
+    t.vx[row] = Math.cos(a) * spd;
+    t.vy[row] = Math.sin(a) * spd;
+    t.x[row] = t.x[row]! + t.vx[row]! * ctx.dt;
+    t.y[row] = t.y[row]! + t.vy[row]! * ctx.dt;
+  });
+
   // Dramatic pause & hover (decelerate to near-zero while spinning majestically before phase transition!)
   registry.registerBulletMotion('motion.pause_hover', (row, t, ctx) => {
     const drag = t.p0[row]! > 0 ? t.p0[row]! : 0.86;

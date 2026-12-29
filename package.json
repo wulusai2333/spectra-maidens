@@ -15,7 +15,8 @@
     "preview": "pnpm --filter @danmaku/web preview",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "check:boundaries": "node tools/check-boundaries.mjs"
+    "check:boundaries": "node tools/check-boundaries.mjs",
+    "check:assets": "node tools/check-assets.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

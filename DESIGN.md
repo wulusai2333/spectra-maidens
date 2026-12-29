@@ -2,7 +2,7 @@
 
 > **项目定位**：和风绮丽几何弹幕 × 纯爽自动/增量射击（Incremental Bullet-Heaven Danmaku）
 > **设计目标**：高自由度、极强视觉特效与弹幕规模、挂机可通关且操作/构筑可大幅提速、核心框架彻底解耦以便无限扩展武器/弹幕/怪物/演出。
-> **文档状态**：v1.1（已对齐用户核心拍板：纯无尽每 50/100 层大里程碑 · Shift 精准低速+判定点 · 竖屏优先全屏自适应 · 棱镜折射分叉激光 & 高压磁暴分形闪电优先重做 · 精简街机音效与 BGM）
+> **文档状态**：v2.0（已升级为**三板块统一架构**：实验室 / 永不退层增量推进 / 经典 6 面东方弹幕挑战，详见 [08-three-pillar-game-spec.md](docs/08-three-pillar-game-spec.md)）
 
 ---
 
@@ -17,6 +17,9 @@
 | [04-visual-vfx-and-ui-spec.md](docs/04-visual-vfx-and-ui-spec.md) | 零美术资源程序化 WebGL2/SDF 渲染管线、9 层可读性分层、墨量预算、UI/HUD 规范 | 在数万玩家弹幕下保持华丽不白屏、敌弹一眼可辨；继承并优化 `danmaku-dod` UI |
 | [05-roadmap-and-implementation-plan.md](docs/05-roadmap-and-implementation-plan.md) | Monorepo 工程目录、分阶段里程碑（M0–M4）、解耦试金石测试与验收标准 | 确保从第一行代码起严格按解耦框架落地，并内置沙盒模式快速调特效 |
 | [06-audio-and-bgm-spec.md](docs/06-audio-and-bgm-spec.md) | 精简街机风程序化音效（~9 种核心 SFX）与动态 BGM（常规/Boss 切歌） | 零外部音频资源，极简克制但听觉反馈炸裂，且与模拟层完全解耦 |
+| [07-sprite-rig-spec.md](docs/07-sprite-rig-spec.md) | 精灵绑定、8 帧动态精灵表与双锚点表现层规范 | 保证 18×3 像素精灵与和风法阵/残影/立绘稳定解耦 |
+| [08-three-pillar-game-spec.md](docs/08-three-pillar-game-spec.md) | **三板块统一架构总纲**（实验室 / 永不退层+停火+转生增量 / 经典 6 面东方 STG + 共享掉落物/档案/预留槽位） | 明确新版三大玩法边界、共享底座、统一规则与 Phase 0–4 实施路线 |
+| [09-phase4-spec.md](docs/09-phase4-spec.md) | **Phase 4 角色机制、增量 v3 构筑重构与 54 形象生态总纲**（1 主+3 副+4 进阶、频率硬上限与溢出转伤、18 自机档案、降智龙/糖包隐藏 Boss） | 根治增量模式花屏与频率/伤害溢出，让 18×3 全 54 形象全部上岗且各具灵魂 |
 
 ---
 

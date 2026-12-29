@@ -2,6 +2,7 @@ import type {
   BulletMotionOp,
   BulletPhaseSpec,
   BulletRecipe,
+  CharacterCombatDef,
   EmitterPatternFn,
   EnemyDef,
   EnemyMotionOp,
@@ -57,6 +58,8 @@ export interface CompiledCatalog {
   readonly enemies: readonly CompiledEnemyDef[];
   readonly enemyById: ReadonlyMap<string, number>;
   readonly synergies: readonly SynergyDef[];
+  readonly characters: readonly CharacterCombatDef[];
+  readonly characterById: ReadonlyMap<string, number>;
 }
 
 /**
@@ -72,6 +75,7 @@ export class ContentRegistry {
   private readonly weapons = new Map<string, WeaponDef>();
   private readonly enemies = new Map<string, EnemyDef>();
   private readonly synergies = new Map<string, SynergyDef>();
+  private readonly characters = new Map<string, CharacterCombatDef>();
 
   registerVisual(def: VisualRecipe): this {
     this.visuals.set(def.id, def);
@@ -110,6 +114,11 @@ export class ContentRegistry {
 
   registerSynergy(def: SynergyDef): this {
     this.synergies.set(def.id, def);
+    return this;
+  }
+
+  registerCharacter(def: CharacterCombatDef): this {
+    this.characters.set(def.id, def);
     return this;
   }
 
@@ -239,6 +248,28 @@ export class ContentRegistry {
 
     const synergyList = Array.from(this.synergies.values());
 
+    const characterList: CharacterCombatDef[] = [];
+    const characterById = new Map<string, number>();
+    for (const ch of this.characters.values()) {
+      if (!bulletById.has(ch.touhou.mainBulletId)) {
+        throw new Error(`Character "${ch.id}" references unknown touhou.mainBulletId "${ch.touhou.mainBulletId}"`);
+      }
+      if (!bulletById.has(ch.touhou.optionBulletId)) {
+        throw new Error(`Character "${ch.id}" references unknown touhou.optionBulletId "${ch.touhou.optionBulletId}"`);
+      }
+      if (!bulletById.has(ch.touhou.focusOptionBulletId)) {
+        throw new Error(`Character "${ch.id}" references unknown touhou.focusOptionBulletId "${ch.touhou.focusOptionBulletId}"`);
+      }
+      if (!bulletById.has(ch.incremental.bulletId)) {
+        throw new Error(`Character "${ch.id}" references unknown incremental.bulletId "${ch.incremental.bulletId}"`);
+      }
+      if (!emitterById.has(ch.incremental.emitterId)) {
+        throw new Error(`Character "${ch.id}" references unknown incremental.emitterId "${ch.incremental.emitterId}"`);
+      }
+      characterById.set(ch.id, characterList.length);
+      characterList.push(ch);
+    }
+
     return {
       visuals: visualList,
       visualById,
@@ -255,6 +286,8 @@ export class ContentRegistry {
       enemies: compiledEnemies,
       enemyById,
       synergies: synergyList,
+      characters: characterList,
+      characterById,
     };
   }
 }

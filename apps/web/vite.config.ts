@@ -12,9 +12,15 @@ export default defineConfig({
       '@danmaku/audio': path.resolve(__dirname, '../../packages/audio/src/index.ts'),
     },
   },
+  optimizeDeps: {
+    exclude: ['@danmaku/core', '@danmaku/engine', '@danmaku/content', '@danmaku/render-webgl', '@danmaku/audio'],
+  },
   server: {
     host: '127.0.0.1',
     port: 5173,
+    fs: {
+      allow: [path.resolve(__dirname, '../..')],
+    },
   },
   build: {
     target: 'es2022',

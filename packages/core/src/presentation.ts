@@ -26,6 +26,9 @@ export const SHAPE_SIGIL = 11;
 export const SHAPE_RING = 12;
 export const SHAPE_SQUARE = 13;
 export const SHAPE_CRAFT = 14;
+export const SHAPE_DART = 15;
+export const SHAPE_KUNAI = 16;
+export const SHAPE_ROSETTE = 17;
 
 /** Optional textured sprite slot IDs (0 = procedural SDF fallback). */
 export const SPRITE_NONE = 0;
@@ -47,7 +50,10 @@ export type RenderShapeCode =
   | typeof SHAPE_SIGIL
   | typeof SHAPE_RING
   | typeof SHAPE_SQUARE
-  | typeof SHAPE_CRAFT;
+  | typeof SHAPE_CRAFT
+  | typeof SHAPE_DART
+  | typeof SHAPE_KUNAI
+  | typeof SHAPE_ROSETTE;
 
 /** Procedural beam / arc / field visual categories. */
 export const BEAM_REFRACT = 1;       // Incandescent white-core rainbow-rimmed laser + diamond flare
@@ -103,6 +109,9 @@ export interface AvatarRenderState {
   hpFrac: number;
   overdriveFrac: number;
   overdriveActive: boolean;
+  ceasefireFrac: number;
+  hitWarnCount: number;
+  hitWarnMax: number;
   angle: number;
   tilt: number;
   spriteId: number;
@@ -129,7 +138,13 @@ export interface CueEvent {
     | 'sfx.shield_nova'
     | 'sfx.upgrade_chime'
     | 'sfx.major_warning'
-    | 'sfx.overdrive_burst';
+    | 'sfx.overdrive_burst'
+    | 'sfx.pickup_collect'
+    | 'sfx.miss_burst'
+    | 'sfx.extend_fanfare'
+    | 'sfx.countdown_tick'
+    | 'sfx.ceasefire_alert'
+    | 'sfx.spell_bonus';
   readonly x: number;
   readonly y: number;
   readonly radius: number;
@@ -148,6 +163,7 @@ export interface RenderSnapshot {
   paletteHue: number;
   tierLevel: number;
   majorEncounterActive: boolean;
+  collectLineFrac: number;
   screenShake: number;
   edgeFlashColor: number;
   edgeFlashAlpha: number;
@@ -158,6 +174,7 @@ export interface RenderSnapshot {
   readonly alliedProjectiles: InstanceLayerBuffer;
   readonly hostileProjectiles: InstanceLayerBuffer;
   readonly orbitals: InstanceLayerBuffer;
+  readonly pickups: InstanceLayerBuffer;
   readonly cues: CueEvent[];
 }
 
@@ -185,6 +202,7 @@ export function createRenderSnapshot(caps: {
   allied: number;
   hostile: number;
   orbitals: number;
+  pickups?: number;
 }): RenderSnapshot {
   return {
     tick: 0,
@@ -194,6 +212,7 @@ export function createRenderSnapshot(caps: {
     paletteHue: 0.62,
     tierLevel: 0,
     majorEncounterActive: false,
+    collectLineFrac: 0.25,
     screenShake: 0,
     edgeFlashColor: 0x38bdf8,
     edgeFlashAlpha: 0,
@@ -208,6 +227,9 @@ export function createRenderSnapshot(caps: {
       hpFrac: 1,
       overdriveFrac: 0,
       overdriveActive: false,
+      ceasefireFrac: 0,
+      hitWarnCount: 0,
+      hitWarnMax: 5,
       angle: -Math.PI / 2,
       tilt: 0,
       spriteId: SPRITE_AVATAR_A,
@@ -218,6 +240,7 @@ export function createRenderSnapshot(caps: {
     alliedProjectiles: createInstanceLayer(caps.allied),
     hostileProjectiles: createInstanceLayer(caps.hostile),
     orbitals: createInstanceLayer(caps.orbitals),
+    pickups: createInstanceLayer(caps.pickups ?? 512),
     cues: [],
   };
 }

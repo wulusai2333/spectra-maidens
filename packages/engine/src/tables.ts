@@ -9,6 +9,10 @@ export const BFLAG_RETURN_BUFF = 1 << 4;
 export const BFLAG_SONIC_AMPLIFIED = 1 << 5;
 export const BFLAG_GROW_RADIUS = 1 << 6;
 
+/** Beam bitflags */
+export const BEAM_FLAG_ALLIED_VFX = 1 << 0;
+export const BEAM_FLAG_HOSTILE_LETHAL = 1 << 2;
+
 export class BulletTable {
   readonly pool: SlotPool;
   readonly x: Float64Array;
@@ -93,6 +97,7 @@ export class EnemyTable {
   readonly defId: Uint16Array;
   readonly locomotionId: Uint16Array;
   readonly visualId: Uint16Array;
+  readonly spriteSlot: Uint16Array;
   readonly age: Uint16Array;
   readonly fireCd: Uint16Array;
   readonly telegraphTicks: Uint16Array;
@@ -137,6 +142,7 @@ export class EnemyTable {
     this.defId = new Uint16Array(capacity);
     this.locomotionId = new Uint16Array(capacity);
     this.visualId = new Uint16Array(capacity);
+    this.spriteSlot = new Uint16Array(capacity);
     this.age = new Uint16Array(capacity);
     this.fireCd = new Uint16Array(capacity);
     this.telegraphTicks = new Uint16Array(capacity);

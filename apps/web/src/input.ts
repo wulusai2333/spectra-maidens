@@ -14,6 +14,7 @@ export class InputController {
   private accumDragX = 0;
   private accumDragY = 0;
   private overdriveQueued = false;
+  private confirmQueued = false;
   touchFocusHeld = false;
   dragSensitivity = 1.0;
 
@@ -22,7 +23,9 @@ export class InputController {
   private readonly onAudioUnlock: () => void;
   private readonly onToggleMute: () => void;
   private readonly onTogglePause: () => void;
+  private readonly onEscape: () => boolean;
   private readonly onEvolutionPick: (index: number) => boolean;
+  private readonly isGameplayBlocked: () => boolean;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -31,7 +34,9 @@ export class InputController {
       onAudioUnlock: () => void;
       onToggleMute: () => void;
       onTogglePause: () => void;
+      onEscape?: () => boolean;
       onEvolutionPick: (index: number) => boolean;
+      isGameplayBlocked?: () => boolean;
     },
   ) {
     this.canvas = canvas;
@@ -39,7 +44,9 @@ export class InputController {
     this.onAudioUnlock = callbacks.onAudioUnlock;
     this.onToggleMute = callbacks.onToggleMute;
     this.onTogglePause = callbacks.onTogglePause;
+    this.onEscape = callbacks.onEscape ?? (() => false);
     this.onEvolutionPick = callbacks.onEvolutionPick;
+    this.isGameplayBlocked = callbacks.isGameplayBlocked ?? (() => false);
     this.bind();
   }
 
@@ -68,6 +75,8 @@ export class InputController {
 
     const triggerOverdrive = this.overdriveQueued;
     this.overdriveQueued = false;
+    const confirmAction = this.confirmQueued;
+    this.confirmQueued = false;
 
     return {
       moveX: mx,
@@ -77,12 +86,33 @@ export class InputController {
       dragDeltaX: dx,
       dragDeltaY: dy,
       triggerOverdrive,
+      confirmAction,
     };
+  }
+
+  private isFormElement(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    const tag = target.tagName;
+    return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || target.isContentEditable;
   }
 
   private bind(): void {
     window.addEventListener('keydown', (e) => {
       this.onAudioUnlock();
+      if (e.code === 'Escape') {
+        if (this.onEscape()) {
+          e.preventDefault();
+          this.clearAll();
+          return;
+        }
+        if (!this.isGameplayBlocked()) {
+          this.onTogglePause();
+          this.clearAll();
+        }
+        return;
+      }
+      if (this.isFormElement(e.target)) return;
+
       if (e.code === 'Digit1' || e.code === 'Digit2' || e.code === 'Digit3') {
         const idx = e.code === 'Digit1' ? 0 : e.code === 'Digit2' ? 1 : 2;
         if (this.onEvolutionPick(idx)) {
@@ -91,19 +121,27 @@ export class InputController {
           return;
         }
       }
-      if (e.code === 'Space') {
-        e.preventDefault();
-        this.overdriveQueued = true;
-        return;
-      }
       if (e.code === 'KeyM') {
         this.onToggleMute();
         return;
       }
-      if (e.code === 'KeyP' || e.code === 'Escape') {
+      if (this.isGameplayBlocked()) return;
+
+      if (e.code === 'KeyZ' || e.code === 'Enter') {
+        this.confirmQueued = true;
+      }
+      if (e.code === 'Space' || e.code === 'KeyX') {
+        e.preventDefault();
+        this.overdriveQueued = true;
+        return;
+      }
+      if (e.code === 'KeyP') {
         this.onTogglePause();
         this.clearAll();
         return;
+      }
+      if (e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
+        e.preventDefault();
       }
       this.keys.add(e.code);
     });

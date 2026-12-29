@@ -66,15 +66,18 @@ export class FloatingTextOverlay {
       if (c.kind !== 'vfx.float_text' || !c.label) continue;
       const item = this.pool[this.cursor]!;
       this.cursor = (this.cursor + 1) % this.pool.length;
+      const isNarrative = c.priority === 0 || c.label.length >= 8;
       item.alive = true;
       item.x = c.x;
       item.y = c.y;
-      item.vy = c.priority === 0 ? -42 : -64;
+      item.vy = isNarrative ? -14 : -58;
       item.text = c.label;
       item.colorCss = `#${(c.color & 0xffffff).toString(16).padStart(6, '0')}`;
       item.age = 0;
-      item.life = c.priority === 0 ? 1.05 : 0.62;
-      item.scale = c.priority === 0 ? 1.3 : Math.min(1.25, 0.92 + c.intensity * 0.25);
+      item.life = isNarrative
+        ? Math.min(6.4, Math.max(3.4, 2.2 + c.label.length * 0.14))
+        : 0.78;
+      item.scale = c.priority === 0 ? 1.24 : Math.min(1.2, 0.92 + c.intensity * 0.25);
       perFrame++;
     }
   }
@@ -100,8 +103,11 @@ export class FloatingTextOverlay {
       it.vy *= 0.96;
 
       const t = it.age / it.life;
-      const alpha = t < 0.15 ? t / 0.15 : 1 - Math.pow((t - 0.15) / 0.85, 1.8);
-      const pop = t < 0.12 ? 0.72 + (t / 0.12) * 0.42 : 1.0;
+      const isLongText = it.life >= 2.5;
+      const alpha = isLongText
+        ? (t < 0.08 ? t / 0.08 : t < 0.78 ? 1 : Math.max(0, 1 - (t - 0.78) / 0.22))
+        : (t < 0.15 ? t / 0.15 : 1 - Math.pow((t - 0.15) / 0.85, 1.8));
+      const pop = t < 0.10 ? 0.76 + (t / 0.10) * 0.34 : 1.0;
       const sx = vp.arenaOffsetX + it.x * vp.scale;
       const sy = vp.arenaOffsetY + it.y * vp.scale;
       const fontSize = Math.max(11, Math.round(14 * it.scale * pop * Math.min(1.15, Math.max(0.75, vp.scale))));

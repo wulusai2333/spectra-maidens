@@ -42,7 +42,8 @@ export class WaveDirector {
   step(tick: number, catalog: CompiledCatalog, rng: RandomStream, api: DirectorSpawnApi): void {
     this.phaseTicks++;
 
-    // 1. Grand Milestone Boss Gate: Every 50 / 100 / 150 / 200 depth (rotates 4 unique Boss archetypes!)
+    // 1. Grand Milestone Boss Gate: Every 50 / 100 / 150 / 200 / 250 / 300... depth
+    // Depth 200 = Hidden Final Boss 糖包 (十亿日活奶龙真身); Depth 250 = Hidden Ambush Boss 降智龙 (INT4 量化态)!
     const isBossDepth = api.depth % 50 === 0;
     if (isBossDepth && this.bossSpawnedForDepth !== api.depth && api.activeBossRow < 0 && tick - this.lastBossTick >= 1800) {
       this.phase = 'boss_showdown';
@@ -51,6 +52,8 @@ export class WaveDirector {
         'enemy.boss_prism_seraph',
         'enemy.boss_eclipse_sovereign',
         'enemy.boss_astral_chronarch',
+        'enemy.boss_hidden_sugar_bao',
+        'enemy.boss_hidden_derp_dragon',
         'enemy.boss_abyssal_nexus',
       ];
       const cycleIdx = (Math.floor(api.depth / 50) - 1) % bossCycle.length;
@@ -202,7 +205,19 @@ export class WaveDirector {
 
   /** Helper to spawn themed Sandbox showcase waves cleanly. */
   spawnSandboxPreset(
-    preset: 'mixed' | 'swarm' | 'elite' | 'boss' | 'boss100' | 'boss150' | 'boss200' | 'shield_sniper' | 'portal_blink' | 'dummies',
+    preset:
+      | 'mixed'
+      | 'swarm'
+      | 'elite'
+      | 'boss'
+      | 'boss100'
+      | 'boss150'
+      | 'boss200'
+      | 'boss_sugar'
+      | 'boss_derp'
+      | 'shield_sniper'
+      | 'portal_blink'
+      | 'dummies',
     rng: RandomStream,
     api: DirectorSpawnApi,
     catalog: CompiledCatalog,
@@ -219,19 +234,31 @@ export class WaveDirector {
       }
       return;
     }
-    if (preset === 'boss' || preset === 'boss100' || preset === 'boss150' || preset === 'boss200') {
+    if (
+      preset === 'boss' ||
+      preset === 'boss100' ||
+      preset === 'boss150' ||
+      preset === 'boss200' ||
+      preset === 'boss_sugar' ||
+      preset === 'boss_derp'
+    ) {
       const id =
-        preset === 'boss200'
-          ? 'enemy.boss_abyssal_nexus'
-          : preset === 'boss150'
-            ? 'enemy.boss_astral_chronarch'
-            : preset === 'boss100'
-              ? 'enemy.boss_eclipse_sovereign'
-              : 'enemy.boss_prism_seraph';
-      const row = api.spawnById(id, ARENA_WIDTH * 0.5, -60, false, 0, 0, 0);
+        preset === 'boss_sugar'
+          ? 'enemy.boss_hidden_sugar_bao'
+          : preset === 'boss_derp'
+            ? 'enemy.boss_hidden_derp_dragon'
+            : preset === 'boss200'
+              ? 'enemy.boss_hidden_sugar_bao'
+              : preset === 'boss150'
+                ? 'enemy.boss_astral_chronarch'
+                : preset === 'boss100'
+                  ? 'enemy.boss_eclipse_sovereign'
+                  : 'enemy.boss_prism_seraph';
+      const fallbackId = catalog.enemyById.has(id) ? id : 'enemy.boss_abyssal_nexus';
+      const row = api.spawnById(fallbackId, ARENA_WIDTH * 0.5, -60, false, 0, 0, 0);
       if (row >= 0) {
         api.markBossRow(row);
-        const name = catalog.enemies[catalog.enemyById.get(id) ?? 0]?.def.name ?? '幻界主宰';
+        const name = catalog.enemies[catalog.enemyById.get(fallbackId) ?? 0]?.def.name ?? '幻界主宰';
         api.onBossWarning(name);
       }
       for (let i = 0; i < 4; i++) {

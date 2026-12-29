@@ -1,6 +1,6 @@
 import type { RandomStream } from '@danmaku/core';
 import type { CompiledCatalog } from './registries';
-import type { EvolutionBuffSummary, EvolutionChoiceCard } from './types';
+import type { BuffStrategy, EvolutionBuffSummary, EvolutionChoiceCard } from './types';
 
 export interface EvolutionWeaponSnapshot {
   readonly id: string;
@@ -24,15 +24,15 @@ const UNIVERSAL_BUFFS: readonly UniversalBuffTemplate[] = [
   {
     buffKey: 'damage',
     title: '超频增幅 · 全火力',
-    tag: '全伤 +24%',
-    description: '所有武器、棱镜折射、磁暴电弧与绮梦弹幕的基础伤害永久乘算 +24%',
+    tag: '全伤 +16%',
+    description: '所有专属主武、副武器与进阶大招的基础伤害永久乘算 +16%',
     colorHex: 0xfacc15,
   },
   {
     buffKey: 'fire_rate',
     title: '幻速咏唱 · 全射速',
-    tag: '射速 +16%',
-    description: '大幅缩短全武器发射冷却，让弹幕密度与棱镜/雷网频率显著提升',
+    tag: '射速 +10% (溢出转伤)',
+    description: '提升全武器攻击节奏；达到视觉舒适上限后，溢出射速自动折算为单发伤害倍率！',
     colorHex: 0x38bdf8,
   },
   {
@@ -117,11 +117,13 @@ export class EvolutionManager {
   }
 
   getDamageMultiplier(): number {
-    return Math.pow(1.24, this.buffs.damageStacks);
+    // Tightened from 1.24^n to 1.16^n + overflow split bonus (stacks beyond 3 convert to +12% dmg!)
+    const splitOverflow = Math.max(0, this.buffs.beamSplitStacks - 3);
+    return Math.pow(1.16, this.buffs.damageStacks) * Math.pow(1.12, splitOverflow);
   }
 
   getFireRateMultiplier(): number {
-    return Math.pow(1.16, this.buffs.fireRateStacks);
+    return Math.pow(1.10, this.buffs.fireRateStacks);
   }
 
   getDefenseMultiplier(): number {
@@ -133,11 +135,83 @@ export class EvolutionManager {
   }
 
   getBonusSplitCount(): number {
-    return this.buffs.beamSplitStacks;
+    // Cap raw visual split bloat at +3 (additional stacks convert into clean damage above!)
+    return Math.min(3, this.buffs.beamSplitStacks);
   }
 
   getBuffSummary(): EvolutionBuffSummary {
     return { ...this.buffs };
+  }
+
+  /** Returns true only when at least one currently owned weapon still has an un-unlocked promotion branch. */
+  hasUnlockableBranch(catalog: CompiledCatalog, weapons: readonly EvolutionWeaponSnapshot[]): boolean {
+    for (const ws of weapons) {
+      if (!ws.owned) continue;
+      const def = catalog.weapons[catalog.weaponById.get(ws.id) ?? -1];
+      if (!def || def.branches.length === 0) continue;
+      for (let bIdx = 0; bIdx < def.branches.length; bIdx++) {
+        if ((ws.branchMask & (1 << bIdx)) === 0) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Automatically consumes 1 evolution credit to grant a routine Universal Buff
+   * according to the player's chosen build strategy (zero modal interruption!).
+   */
+  applyAutoBuffByStrategy(
+    strategy: BuffStrategy,
+    rng: RandomStream,
+  ): { readonly buffKey: NonNullable<EvolutionChoiceCard['buffKey']>; readonly title: string; readonly tag: string; readonly colorHex: number } | null {
+    if (this.credits <= 0) return null;
+    const coreKeys: readonly NonNullable<EvolutionChoiceCard['buffKey']>[] = [
+      'damage',
+      'fire_rate',
+      'graze_overdrive',
+      'beam_split',
+    ];
+
+    let chosenKey: NonNullable<EvolutionChoiceCard['buffKey']> = 'damage';
+    if (strategy === 'random') {
+      chosenKey = coreKeys[rng.int(0, coreKeys.length - 1)]!;
+    } else if (strategy === 'balanced') {
+      const stacks: Record<string, number> = {
+        damage: this.buffs.damageStacks,
+        fire_rate: this.buffs.fireRateStacks,
+        graze_overdrive: this.buffs.grazeOverdriveStacks,
+        beam_split: this.buffs.beamSplitStacks,
+      };
+      let best = Infinity;
+      for (const k of coreKeys) {
+        const s = stacks[k]!;
+        if (s < best) {
+          best = s;
+          chosenKey = k;
+        }
+      }
+    } else {
+      const r = rng.next();
+      if (strategy === 'offense') {
+        chosenKey = r < 0.58 ? 'damage' : r < 0.84 ? 'fire_rate' : 'beam_split';
+      } else if (strategy === 'cadence') {
+        chosenKey = r < 0.55 ? 'fire_rate' : r < 0.80 ? 'beam_split' : 'damage';
+      } else {
+        // 'graze'
+        chosenKey = r < 0.55 ? 'graze_overdrive' : r < 0.80 ? 'damage' : 'fire_rate';
+      }
+    }
+
+    switch (chosenKey) {
+      case 'damage': this.buffs.damageStacks++; break;
+      case 'fire_rate': this.buffs.fireRateStacks++; break;
+      case 'graze_overdrive': this.buffs.grazeOverdriveStacks++; break;
+      case 'beam_split': this.buffs.beamSplitStacks++; break;
+      case 'shield': this.buffs.shieldStacks++; break;
+    }
+    this.credits = Math.max(0, this.credits - 1);
+    const tpl = UNIVERSAL_BUFFS.find((b) => b.buffKey === chosenKey) ?? UNIVERSAL_BUFFS[0]!;
+    return { buffKey: chosenKey, title: tpl.title, tag: tpl.tag, colorHex: tpl.colorHex };
   }
 
   /**

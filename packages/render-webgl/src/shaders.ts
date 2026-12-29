@@ -196,6 +196,28 @@ float sdPolygon(vec2 p, float r, float n) {
   return d - r;
 }
 
+float sdPolyRot(vec2 s, float n, float rot) {
+  float a = atan(s.y, s.x) - rot;
+  float r = length(s);
+  float seg = 6.28318530718 / n;
+  a = mod(a + seg * 0.5, seg) - seg * 0.5;
+  return r * cos(a) - cos(seg * 0.5);
+}
+
+/** Perfectly bilaterally symmetric Touhou Kunai / Arrowhead SDF pointing strictly along +X. */
+float sdKunai(vec2 p) {
+  vec2 q = vec2(p.x, abs(p.y));
+  float dFront = dot(q - vec2(0.94, 0.0), vec2(0.3823, 0.9240));
+  float dRear = dot(q - vec2(-0.78, 0.0), vec2(-0.6508, 0.7593));
+  return max(dFront, dRear);
+}
+
+/** Perfectly 4-fold symmetric gleaming 4-point star-petal (astroid jewel) SDF. */
+float sdRosette(vec2 p) {
+  vec2 q = abs(p);
+  return (pow(q.x + 1e-4, 0.68) + pow(q.y + 1e-4, 0.68) - 0.84) * 0.72;
+}
+
 float sdBox(vec2 p, vec2 b) {
   vec2 q = abs(p) - b;
   return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);
@@ -234,29 +256,217 @@ float sdStarfighter(vec2 p) {
   return max(min(nose, min(mainWing, tailFin)), rearNotch);
 }
 
+float sdHeart(vec2 p) {
+  p.x = abs(p.x);
+  if (p.y + p.x > 1.0) {
+    return sqrt(dot(p - vec2(0.25, 0.75), p - vec2(0.25, 0.75))) - 0.35355339;
+  }
+  float d1 = dot(p - vec2(0.0, 1.0), p - vec2(0.0, 1.0));
+  vec2 q = p - 0.5 * max(p.x + p.y, 0.0);
+  float d2 = dot(q, q);
+  return sqrt(min(d1, d2)) * sign(p.x - p.y);
+}
+
 void main() {
   vec2 p = vLocal;
   int sh = int(vShape + 0.5);
 
-  // Special Shape 11: Procedural Polar Magic Circle (Sigil)!
+  // Dedicated Arcade Reward / Pickup Tokens (vExtra >= 9.5) — unmistakable loot styling vs enemy bullets!
+  if (vExtra >= 9.5) {
+    int pk = int(vExtra + 0.5);
+    // Flip Y so u.y > 0 points UP in screen space (arena +Y is downward)
+    vec2 u = vec2(p.x, -p.y);
+    float r = length(u);
+    float pulse = 0.92 + 0.08 * sin(vPhase * 2.2);
+
+    if (pk == 10 || pk == 11) {
+      // Classic Touhou Power Badge: Rounded ruby-red square token + bright white/gold frame + crisp "P"
+      float dBox = sdBox(u, vec2(0.70)) - 0.14;
+      float body = 1.0 - smoothstep(-0.04, 0.04, dBox);
+      float frame = (1.0 - smoothstep(0.02, 0.065, abs(dBox + 0.095))) * body;
+      float outerGlow = exp(-max(dBox, 0.0) * (pk == 11 ? 5.2 : 7.5)) * (pk == 11 ? 0.65 : 0.38);
+
+      // Upright letter "P" SDF
+      float pStem = sdBox(u - vec2(-0.18, 0.0), vec2(0.085, 0.36));
+      float pLoop = abs(length(vec2(max(u.x - 0.02, 0.0), u.y - 0.14)) - 0.18) - 0.072;
+      pLoop = max(pLoop, -0.22 - u.x);
+      float dP = min(pStem, pLoop);
+      float glyph = (1.0 - smoothstep(-0.03, 0.03, dP)) * body;
+
+      vec3 fillCol = mix(vec3(0.58, 0.06, 0.14), vec3(0.96, 0.20, 0.28), clamp(u.y * 0.6 + 0.55, 0.0, 1.0));
+      vec3 frameCol = pk == 11 ? vec3(1.0, 0.93, 0.55) : vec3(1.0, 0.95, 0.95);
+      vec3 col = fillCol;
+      col = mix(col, frameCol, frame * 0.92);
+      col = mix(col, vec3(1.0, 1.0, 1.0), glyph);
+      vec3 glowCol = pk == 11 ? vec3(1.0, 0.78, 0.28) : vec3(1.0, 0.32, 0.38);
+      float alpha = clamp(max(body, outerGlow) * vAlpha, 0.0, 1.0);
+      if (alpha < 0.01) discard;
+      vec3 finalCol = mix(glowCol * pulse, col, body);
+      outColor = vec4(finalCol, alpha);
+      return;
+    }
+
+    if (pk == 12) {
+      // Classic Touhou Point Badge: Deep sapphire square token + bright cyan-white frame + 4-point star emblem
+      float dBox = sdBox(u, vec2(0.70)) - 0.14;
+      float body = 1.0 - smoothstep(-0.04, 0.04, dBox);
+      float frame = (1.0 - smoothstep(0.02, 0.065, abs(dBox + 0.095))) * body;
+      float outerGlow = exp(-max(dBox, 0.0) * 7.2) * 0.42;
+
+      float starD = pow(abs(u.x) + 1e-4, 0.65) + pow(abs(u.y) + 1e-4, 0.65) - 0.52;
+      float emblem = (1.0 - smoothstep(-0.05, 0.05, starD)) * body;
+
+      vec3 fillCol = mix(vec3(0.07, 0.16, 0.52), vec3(0.14, 0.46, 0.96), clamp(u.y * 0.6 + 0.55, 0.0, 1.0));
+      vec3 col = mix(fillCol, vec3(0.78, 0.96, 1.0), frame * 0.92);
+      col = mix(col, vec3(1.0, 1.0, 1.0), emblem * 0.95);
+      float alpha = clamp(max(body, outerGlow) * vAlpha, 0.0, 1.0);
+      if (alpha < 0.01) discard;
+      outColor = vec4(mix(vec3(0.22, 0.74, 1.0) * pulse, col, body), alpha);
+      return;
+    }
+
+    if (pk == 13) {
+      // Life Piece (1UP Fragment): Glowing Sakura-Pink Heart + Rotating Golden-Pink Halo Ring!
+      vec2 hp = vec2(u.x * 1.15, (u.y + 0.52) * 1.15);
+      float dH = sdHeart(hp);
+      float heart = 1.0 - smoothstep(-0.04, 0.04, dH);
+      float rim = (1.0 - smoothstep(0.02, 0.07, abs(dH + 0.05))) * heart;
+      float spec = exp(-dot(u - vec2(-0.22, 0.18), u - vec2(-0.22, 0.18)) * 18.0) * heart;
+      float ang = atan(u.y, u.x) - vPhase * 1.2;
+      float halo = exp(-abs(r - 1.04) * 20.0) * (0.55 + 0.45 * sin(ang * 4.0)) * 0.85;
+      float softGlow = exp(-max(dH, 0.0) * 4.5) * 0.55;
+
+      vec3 fillCol = mix(vec3(0.88, 0.14, 0.48), vec3(1.0, 0.52, 0.78), clamp(u.y * 0.7 + 0.55, 0.0, 1.0));
+      vec3 col = mix(fillCol, vec3(1.0, 0.94, 0.97), rim * 0.85 + spec * 0.85);
+      float alpha = clamp(max(heart, max(halo, softGlow)) * vAlpha, 0.0, 1.0);
+      if (alpha < 0.01) discard;
+      vec3 glowCol = mix(vec3(1.0, 0.45, 0.74), vec3(1.0, 0.92, 0.62), clamp(halo, 0.0, 1.0));
+      outColor = vec4(mix(glowCol * pulse, col, heart), alpha);
+      return;
+    }
+
+    if (pk == 14) {
+      // Bomb Piece: Emerald-Gold Octagon Badge + Crisp Letter "B" + Rotating Mint Halo!
+      float dOct = sdPolygon(u, 0.74, 8.0);
+      float body = 1.0 - smoothstep(-0.04, 0.04, dOct);
+      float frame = (1.0 - smoothstep(0.02, 0.065, abs(dOct + 0.09))) * body;
+      float ang = atan(u.y, u.x) + vPhase * 1.2;
+      float halo = exp(-abs(r - 1.04) * 20.0) * (0.55 + 0.45 * sin(ang * 6.0)) * 0.8;
+      float outerGlow = exp(-max(dOct, 0.0) * 5.0) * 0.5;
+
+      // Upright letter "B" SDF
+      float bStem = sdBox(u - vec2(-0.18, 0.0), vec2(0.08, 0.36));
+      float bTop = abs(length(vec2(max(u.x - 0.01, 0.0), u.y - 0.16)) - 0.155) - 0.065;
+      float bBot = abs(length(vec2(max(u.x - 0.03, 0.0), u.y + 0.16)) - 0.175) - 0.065;
+      float dB = min(bStem, max(min(bTop, bBot), -0.22 - u.x));
+      float glyph = (1.0 - smoothstep(-0.03, 0.03, dB)) * body;
+
+      vec3 fillCol = mix(vec3(0.02, 0.38, 0.28), vec3(0.08, 0.78, 0.52), clamp(u.y * 0.6 + 0.55, 0.0, 1.0));
+      vec3 col = mix(fillCol, vec3(0.95, 1.0, 0.76), frame * 0.9);
+      col = mix(col, vec3(1.0, 1.0, 1.0), glyph);
+      float alpha = clamp(max(body, max(halo, outerGlow)) * vAlpha, 0.0, 1.0);
+      if (alpha < 0.01) discard;
+      outColor = vec4(mix(vec3(0.20, 0.92, 0.64) * pulse, col, body), alpha);
+      return;
+    }
+
+    if (pk == 15) {
+      // Incremental GP Gold Coin: Metallic embossed gold coin + inner diamond emblem + sweeping glint!
+      float dCoin = r - 0.78;
+      float body = 1.0 - smoothstep(-0.04, 0.04, dCoin);
+      float coinRim = (1.0 - smoothstep(0.02, 0.085, abs(r - 0.66))) * body;
+      float dGem = (abs(u.x) + abs(u.y)) - 0.34;
+      float gem = (1.0 - smoothstep(-0.04, 0.04, dGem)) * body;
+      float glint = smoothstep(0.75, 0.98, sin(vPhase * 2.4 + (u.x + u.y) * 2.8)) * body;
+      float outerGlow = exp(-max(dCoin, 0.0) * 7.0) * 0.36;
+
+      vec3 faceCol = mix(vec3(0.62, 0.34, 0.03), vec3(0.94, 0.68, 0.08), clamp(u.y * 0.6 + 0.5, 0.0, 1.0));
+      vec3 col = mix(faceCol, vec3(1.0, 0.93, 0.52), coinRim * 0.95);
+      col = mix(col, vec3(1.0, 0.97, 0.72), gem * 0.85);
+      col += vec3(0.32, 0.28, 0.12) * glint;
+      float alpha = clamp(max(body, outerGlow) * vAlpha, 0.0, 1.0);
+      if (alpha < 0.01) discard;
+      outColor = vec4(mix(vec3(0.98, 0.76, 0.15) * pulse, col, body), alpha);
+      return;
+    }
+
+    // pk == 16: Purify / Full-Magnet Prism Crystal (Radiant 4-point cyan sparkle + dual rotating halo!)
+    float ang = atan(u.y, u.x) - vPhase * 1.4;
+    float starD = pow(abs(u.x) + 1e-4, 0.62) + pow(abs(u.y) + 1e-4, 0.62) - 0.82;
+    float star = 1.0 - smoothstep(-0.06, 0.06, starD);
+    float ring1 = exp(-abs(r - 0.96) * 22.0) * (0.6 + 0.4 * cos(ang * 4.0)) * 0.9;
+    float glow = exp(-max(starD, 0.0) * 4.2) * 0.6;
+    float alpha = clamp(max(star, max(ring1, glow)) * vAlpha, 0.0, 1.0);
+    if (alpha < 0.01) discard;
+    vec3 col = mix(vec3(0.14, 0.86, 0.96), vec3(1.0, 1.0, 1.0), star * 0.9);
+    outColor = vec4(col * pulse, alpha);
+    return;
+  }
+
+  // Special Shape 11: Luxurious Multi-Layer Counter-Rotating 和风绮丽 Arcane Magic Circle (Sigil)!
   if (sh == 11) {
     float r = length(p);
-    if (r > 1.35) discard;
+    if (r > 1.38) discard;
     float ang = atan(p.y, p.x);
-    float outerRing = exp(-abs(r - 0.95) * 32.0) + exp(-abs(r - 0.82) * 38.0) * 0.7;
-    float innerRing = exp(-abs(r - 0.45) * 28.0) * 0.65;
-    float sides = max(3.0, vExtra > 0.5 ? vExtra : 5.0);
-    float poly1 = exp(-abs(sdPolygon(p, 0.80, sides)) * 28.0);
-    vec2 pRot = vec2(p.x * cos(3.14159 / sides) - p.y * sin(3.14159 / sides),
-                     p.x * sin(3.14159 / sides) + p.y * cos(3.14159 / sides));
-    float poly2 = exp(-abs(sdPolygon(pRot, 0.80, sides)) * 28.0) * 0.8;
-    float ticks = smoothstep(0.78, 0.95, cos(ang * 24.0)) * exp(-abs(r - 0.885) * 26.0) * 0.75;
-    float pattern = clamp(outerRing + innerRing + poly1 + poly2 + ticks, 0.0, 1.6);
-    float radialSoft = exp(-r * r * 1.4) * 0.16;
-    vec3 col = mix(vRimCol, vCoreCol, clamp(pattern * 0.65, 0.0, 1.0));
-    float a = clamp((pattern + radialSoft) * vAlpha, 0.0, 1.0);
+    float cRot = vPhase * 0.95; // Counter-rotation phase independent of outer ring
+
+    // 1. Outer luminous double rune band & delicate concentric rings
+    float outerRing = exp(-abs(r - 0.96) * 42.0) * 1.15
+                    + exp(-abs(r - 0.93) * 52.0) * 0.42
+                    + exp(-abs(r - 0.84) * 38.0) * 0.85;
+    float midRing   = exp(-abs(r - 0.70) * 36.0) * 0.58;
+    float innerRing = exp(-abs(r - 0.54) * 34.0) * 0.52;
+
+    // 2. Engraved celestial rune band between r=0.84 and r=0.96 (24 ticks + alternating mini diamonds)
+    float inBand = exp(-abs(r - 0.90) * 24.0);
+    float majorSpokes = smoothstep(0.94, 0.995, cos(ang * 8.0)) * inBand * 0.85;
+    float runeStrokes = smoothstep(0.72, 0.92, cos(ang * 24.0 + 0.4)) * exp(-abs(r - 0.90) * 36.0) * 0.48;
+
+    // 3. 8 Cardinal 4-Pointed Sparkling Star Flares on the outer rim (r = 0.97)
+    float seg8 = 0.78539816; // pi / 4
+    float localA8 = mod(ang + seg8 * 0.5, seg8) - seg8 * 0.5;
+    vec2 starP = vec2(r - 0.97, localA8 * 0.97);
+    // Crisp 4-point astral diamond flare: |x|^0.65 + |y|^0.65
+    float starD = pow(abs(starP.x) + 1e-4, 0.68) + pow(abs(starP.y) + 1e-4, 0.68);
+    float starNodes = exp(-starD * 14.5) * 1.35;
+
+    // 4. Counter-rotating 和风 12-Petal Lotus Ring (r=0.70 .. r=0.84)
+    float angPet = ang - cRot;
+    float petalWave = abs(sin(angPet * 6.0));
+    float petalEdgeR = mix(0.70, 0.835, pow(petalWave, 0.75));
+    float petalOutline = exp(-abs(r - petalEdgeR) * 44.0) * step(0.68, r) * step(r, 0.85) * 0.78;
+    float petalFill = smoothstep(0.69, 0.71, r) * (1.0 - smoothstep(petalEdgeR - 0.012, petalEdgeR + 0.012, r)) * 0.14;
+    float petalVein = smoothstep(0.96, 0.998, cos(angPet * 12.0)) * smoothstep(0.70, 0.72, r) * (1.0 - smoothstep(0.81, 0.835, r)) * 0.45;
+
+    // 5. Sacred Geometry: Interlocking Octagram (8-point star) + Counter-Rotating Inner Polygon (Hexagram/Pentagram)
+    float sides = max(3.0, vExtra > 0.5 ? vExtra : 6.0);
+    float c45 = 0.70710678;
+    vec2 p45 = vec2(p.x * c45 - p.y * c45, p.x * c45 + p.y * c45);
+    float octagram = (exp(-abs(sdPolygon(p, 0.78, 4.0)) * 34.0) + exp(-abs(sdPolygon(p45, 0.78, 4.0)) * 34.0)) * 0.62;
+
+    float cc = cos(-cRot * 1.15);
+    float ss = sin(-cRot * 1.15);
+    vec2 pCnt = vec2(p.x * cc - p.y * ss, p.x * ss + p.y * cc);
+    float poly1 = exp(-abs(sdPolygon(pCnt, 0.68, sides)) * 32.0) * 0.72;
+    float halfStep = 3.14159265 / sides;
+    float ch = cos(halfStep);
+    float sh2 = sin(halfStep);
+    vec2 pCnt2 = vec2(pCnt.x * ch - pCnt.y * sh2, pCnt.x * sh2 + pCnt.y * ch);
+    float poly2 = exp(-abs(sdPolygon(pCnt2, 0.68, sides)) * 32.0) * 0.58;
+
+    // 6. Inner Counter-Rotating 36-Bead Filigree Pearl Orbit (r = 0.54)
+    float angPearl = ang - cRot * 1.8;
+    float pearls = smoothstep(0.82, 0.97, cos(angPearl * 36.0)) * exp(-abs(r - 0.54) * 38.0) * 0.72;
+
+    // Soft atmospheric radial aura & outer ring bloom
+    float radialSoft = exp(-r * r * 1.65) * 0.18 + exp(-abs(r - 0.94) * 7.5) * (0.22 + 0.14 * uBloomBoost);
+    float lines = outerRing + midRing + innerRing + majorSpokes + runeStrokes + petalOutline + petalVein + octagram + poly1 + poly2 + pearls;
+    float pattern = clamp(lines + starNodes + petalFill, 0.0, 1.85);
+
+    vec3 col = mix(vRimCol, vCoreCol, clamp(lines * 0.42 + starNodes * 0.85, 0.0, 1.0));
+    float a = clamp((pattern * 0.92 + radialSoft) * vAlpha, 0.0, 1.0);
     if (a < 0.01) discard;
-    vec3 rgb = col * (0.82 + vGlow * 0.35);
+    vec3 rgb = col * (0.86 + vGlow * 0.34 + starNodes * 0.25);
     outColor = vec4(uPremultiply > 0.5 ? rgb * a : rgb, a);
     return;
   }
@@ -291,28 +501,92 @@ void main() {
     return;
   }
 
-  // Standard SDF shapes
+  // Special Shape 15: Ported danmaku-dod Symmetrical Homing Seeker Dart (nose strictly -> +X!)
+  // Crisp equilateral triangle + forward gleaming elliptical core + crisp rim + centered rear wake,
+  // with restrained tight glow (zero over-bloom!).
+  if (sh == 15 && vExtra < 0.5) {
+    vec2 s = p / 0.72;
+    float d = sdPolyRot(s, 3.0, 3.14159265359);
+    float aa = max(fwidth(d), 0.022);
+    float fill = 1.0 - smoothstep(-aa, aa, d);
+    float rim = 1.0 - smoothstep(0.068 - aa, 0.068 + aa, abs(d));
+    vec2 c = s - vec2(0.15, 0.0);
+    float dc = length(c * vec2(1.0, 1.25)) - 0.28;
+    float core = 1.0 - smoothstep(-aa, aa, dc);
+    float glow = exp(-max(d, 0.0) * 5.8) * 0.24 * vGlow * (0.7 + 0.3 * uBloomBoost);
+    float tailT = clamp((-s.x - 0.30) / 1.15, 0.0, 1.0);
+    float tailW = mix(0.26, 0.03, tailT);
+    float tailBand = 1.0 - smoothstep(tailW - 0.06, tailW + 0.06, abs(s.y));
+    float tail = tailBand * (1.0 - smoothstep(0.76, 1.0, tailT)) * (1.0 - smoothstep(-0.56, -0.34, s.x));
+
+    vec3 bodyCol = mix(vRimCol, vCoreCol, mix(0.24, 0.44, uCoreMix));
+    vec3 rimCol = mix(vRimCol, vCoreCol, mix(0.55, 0.90, uCoreMix));
+    vec3 coreCol = mix(vRimCol, vCoreCol, mix(0.72, 0.98, uCoreMix));
+    vec3 tailCol = mix(vRimCol, vCoreCol, 0.46);
+
+    vec3 col = vRimCol;
+    float a = 0.0;
+    // Layer glow -> centered wake -> saturated dart body -> crisp rim -> gleaming forward core
+    col = mix(vRimCol, tailCol, clamp(tail / max(tail + glow, 1e-4), 0.0, 1.0));
+    a = clamp(glow + tail * 0.40, 0.0, 0.72);
+    col = mix(col, bodyCol, fill);
+    a = max(a, fill * 0.94);
+    col = mix(col, rimCol, rim * 0.88);
+    a = max(a, rim * 0.96);
+    col = mix(col, coreCol, core * 0.96);
+    a = clamp(a * vAlpha, 0.0, 1.0);
+    if (a < 0.01) discard;
+    outColor = vec4(uPremultiply > 0.5 ? col * a : col, a);
+    return;
+  }
+
+  // Standard & Ornate Symmetrical SDF shapes
   float d = 1.0;
+  float innerAccent = 0.0;
   if (sh == 0) {
-    d = length(p) - 0.68;
+    // Symmetrical Pearl / Jewel Orb
+    float r = length(p);
+    d = r - 0.68;
+    innerAccent = exp(-abs(r - 0.50) * 26.0) * 0.35;
   } else if (sh == 1) {
-    d = length(vec2(p.x * 0.92, p.y * 1.55)) - 0.62;
+    // Symmetrical Touhou Almond / Rice-Leaf (exact vesica piscis: symmetric in both X and Y!)
+    vec2 q = abs(p);
+    d = length(vec2(q.x, q.y + 0.78)) - 1.24;
+    innerAccent = exp(-q.y * 14.0) * (1.0 - smoothstep(0.45, 0.85, q.x)) * 0.42;
   } else if (sh == 2) {
-    d = sdBox(p, vec2(0.56, 0.42)) - 0.14;
+    // Symmetrical Ornate Shrine Talisman (Ofuda card with crisp inner frame & centered seal motif)
+    d = sdBox(p, vec2(0.58, 0.38)) - 0.09;
+    float innerFrame = 1.0 - smoothstep(0.018, 0.052, abs(sdBox(p, vec2(0.43, 0.24))));
+    float sealAxis = (1.0 - smoothstep(0.02, 0.055, abs(p.y))) * (1.0 - smoothstep(0.28, 0.34, abs(p.x)));
+    float sealCross = (1.0 - smoothstep(0.02, 0.055, abs(abs(p.x) - 0.14))) * (1.0 - smoothstep(0.11, 0.15, abs(p.y)));
+    innerAccent = clamp(innerFrame * 0.55 + max(sealAxis, sealCross) * 0.65, 0.0, 0.9);
   } else if (sh == 3) {
-    d = sdStar5(p, 0.82, 0.46);
+    // 5-Fold Symmetrical Faceted Star
+    d = sdStar5(p, 0.84, 0.44);
+    float innerStar = 1.0 - smoothstep(-0.04, 0.05, sdStar5(p, 0.42, 0.44));
+    innerAccent = innerStar * 0.55;
   } else if (sh == 4) {
-    vec2 q = p;
-    q.x += 0.10;
-    float base = length(vec2(q.x * 0.95, q.y * (1.28 - 0.35 * q.x))) - 0.62;
-    float notch = length(vec2(q.x - 0.62, q.y * 1.4)) - 0.24;
-    d = max(base, -notch);
+    // 100% Bilaterally Symmetrical Graceful Sakura / Lotus Blossom Petal (pointing +X)
+    vec2 q = vec2(p.x, abs(p.y));
+    vec2 tq = vec2(q.x - 0.12, q.y * (1.26 - 0.34 * clamp(q.x, -0.8, 0.7)));
+    float base = length(tq) - 0.64;
+    float cleft = length(vec2((q.x - 0.80) * 1.15, q.y * 1.75)) - 0.22;
+    d = max(base, -cleft);
+    float vein = exp(-q.y * 16.0) * smoothstep(-0.48, -0.10, q.x) * (1.0 - smoothstep(0.32, 0.62, q.x));
+    innerAccent = vein * 0.55;
   } else if (sh == 5) {
-    float outer = length(p) - 0.78;
-    float cut = length(p - vec2(0.28, 0.0)) - 0.64;
+    // 100% Bilaterally Symmetrical Crescent Moon / Forward-Arching Sonic Blade (convex leading edge -> +X!)
+    float outer = length(p) - 0.80;
+    float cut = length(p - vec2(-0.30, 0.0)) - 0.66;
     d = max(outer, -cut);
+    float spine = exp(-abs(length(p) - 0.68) * 18.0) * smoothstep(-0.15, 0.35, p.x);
+    innerAccent = spine * 0.52;
   } else if (sh == 6) {
-    d = (abs(p.x) * 0.9 + abs(p.y) * 1.1) - 0.72;
+    // 4-Way Symmetrical Beveled Crystal Diamond / Spear
+    d = (abs(p.x) * 0.86 + abs(p.y) * 1.14) - 0.78;
+    float facet = 1.0 - smoothstep(-0.04, 0.04, (abs(p.x) * 0.86 + abs(p.y) * 1.14) - 0.38);
+    float axial = exp(-abs(p.y) * 14.0) * (1.0 - smoothstep(0.42, 0.82, abs(p.x)));
+    innerAccent = clamp(facet * 0.45 + axial * 0.45, 0.0, 0.85);
   } else if (sh == 7) {
     // Triangle: sharp tip pointing strictly along +X!
     d = sdPolygon(vec2(-p.x, p.y), 0.65, 3.0);
@@ -322,18 +596,43 @@ void main() {
     d = sdPolygon(p, 0.74, 6.0);
   } else if (sh == 10) {
     d = sdPolygon(p, 0.78, 8.0);
+  } else if (sh == 15) {
+    d = sdPolyRot(p / 0.72, 3.0, 3.14159265359) * 0.72;
+  } else if (sh == 16) {
+    // Bilaterally Symmetrical Touhou Kunai / Arrowhead Bullet (pointing +X)
+    d = sdKunai(p);
+    float spine = exp(-abs(p.y) * 16.0) * smoothstep(-0.55, 0.10, p.x) * (1.0 - smoothstep(0.55, 0.88, p.x));
+    innerAccent = spine * 0.58;
+  } else if (sh == 17) {
+    // 4-Fold Symmetrical Astroid Star-Petal Jewel (Rosette)
+    d = sdRosette(p);
+    float crossCore = 1.0 - smoothstep(-0.04, 0.05, sdRosette(p * 1.75));
+    innerAccent = crossCore * 0.62;
   } else {
-    d = sdBox(p, vec2(0.54, 0.54)) - 0.08;
+    // Shape 13: 4-Way Symmetrical Chamfered Crystal Square / Star-Tile
+    d = sdBox(p, vec2(0.56, 0.56)) - 0.08;
+    float innerGem = 1.0 - smoothstep(-0.04, 0.04, (abs(p.x) + abs(p.y)) - 0.42);
+    innerAccent = innerGem * 0.48;
   }
 
-  // Hostile bullet mode (vExtra == 1.0): Thick pitch-black contrast halo + blazing Red/Orange rim + gleaming white jewel core!
-  if (vExtra > 0.5 && vExtra < 1.5 && (sh == 0 || sh == 13 || sh == 6)) {
-    float fill = 1.0 - smoothstep(-0.04, 0.06, d);
-    float darkOutline = (1.0 - smoothstep(0.02, 0.34, d)) * (1.0 - fill);
-    float hotCore = 1.0 - smoothstep(-0.46, -0.18, d);
-    vec3 col = mix(vRimCol, vCoreCol, hotCore);
-    vec3 finalRgb = mix(vec3(0.02, 0.0, 0.02), col, fill);
-    float alpha = max(fill, darkOutline * 0.98) * vAlpha;
+  // Hostile / Boss Danmaku Mode (vExtra == 1.0):
+  // High-Craft Symmetrical Touhou Jewel Bullets — Crisp dark readability contour + vivid colored glass shell
+  // + delicate specular rim + gleaming bright jewel heart! Works on ALL bullet shapes (0..6, 13, 15..17).
+  if (vExtra > 0.5 && vExtra < 1.5 && (sh <= 6 || sh == 13 || sh >= 15)) {
+    float aa = max(fwidth(d), 0.018);
+    float fill = 1.0 - smoothstep(-aa, aa, d);
+    float darkOutline = (1.0 - smoothstep(0.01, 0.25, d)) * (1.0 - fill);
+    float edgeSheen = (1.0 - smoothstep(0.015, 0.075, abs(d + 0.04))) * fill;
+    float hotCore = (1.0 - smoothstep(-0.34, -0.09, d)) * fill;
+    float deepRim = smoothstep(-0.32, -0.02, d) * fill;
+
+    // Rich saturated glass shell transitioning cleanly into luminous jewel heart
+    vec3 shellCol = mix(vRimCol * 0.92, vRimCol * 1.12, deepRim * 0.45);
+    vec3 col = mix(shellCol, vCoreCol, clamp(hotCore * 0.92 + innerAccent * 0.48, 0.0, 1.0));
+    col = mix(col, mix(vRimCol, vec3(1.0), 0.55), edgeSheen * 0.36);
+
+    vec3 finalRgb = mix(vec3(0.03, 0.01, 0.05), col, fill);
+    float alpha = max(fill, darkOutline * 0.94) * vAlpha;
     if (alpha < 0.01) discard;
     outColor = vec4(finalRgb, alpha);
     return;
@@ -357,19 +656,28 @@ void main() {
     return;
   }
 
-  // Luminous Player Astral Danmaku & VFX:
-  // At 100% (uCoreMix = 1.0): full original dazzling brightness & hot jewel core.
-  // When dragged down (uCoreMix -> 0.25): softer saturated core & reduced presence.
-  float body = 1.0 - smoothstep(-0.06, 0.08, d);
-  float core = 1.0 - smoothstep(-0.36, -0.06, d);
-  float halo = exp(-max(0.0, d) * (4.6 - min(1.4, vGlow * 0.45))) * mix(0.38, 0.52, uCoreMix) * vGlow;
-  float bloom = uBloomBoost > 0.01 ? exp(-max(0.0, d) * 2.15) * mix(0.14, 0.24, uCoreMix) * vGlow * uBloomBoost : 0.0;
-  vec3 coreTint = mix(vRimCol, vCoreCol, uPremultiply > 0.5 ? mix(0.28, 1.0, uCoreMix) : 1.0);
-  vec3 col = mix(vRimCol, coreTint, core);
-  float a = clamp(max(body, halo + bloom) * vAlpha, 0.0, 1.0);
+  // Refined Player Astral Danmaku & VFX:
+  // Crisp symmetrical jewel geometry with tightly restrained glow/bloom (never washes out into blinding fog!).
+  float aa = max(fwidth(d), 0.020);
+  float body = 1.0 - smoothstep(-aa, aa, d);
+  float rimStroke = (1.0 - smoothstep(0.018, 0.072, abs(d + 0.03))) * body;
+  float core = (1.0 - smoothstep(-0.34, -0.07, d)) * body;
+  // Tight, clean halo hugging the contour rather than a wide foggy bloom cloud
+  float halo = exp(-max(0.0, d) * 7.8) * mix(0.16, 0.24, uCoreMix) * min(vGlow, 1.15);
+  float bloom = uBloomBoost > 0.01
+    ? exp(-max(0.0, d) * 4.2) * mix(0.05, 0.09, uCoreMix) * min(vGlow, 1.15) * uBloomBoost
+    : 0.0;
+
+  vec3 coreTint = mix(vRimCol, vCoreCol, uPremultiply > 0.5 ? mix(0.35, 0.94, uCoreMix) : 1.0);
+  vec3 rimHighlight = mix(vRimCol, vCoreCol, mix(0.42, 0.78, uCoreMix));
+  vec3 bodyCol = mix(vRimCol, coreTint, clamp(core * 0.88 + innerAccent * 0.52, 0.0, 1.0));
+  bodyCol = mix(bodyCol, rimHighlight, rimStroke * 0.48);
+
+  float outerAlpha = halo + bloom;
+  float a = clamp(max(body * 0.92, outerAlpha) * vAlpha, 0.0, 1.0);
   if (a < 0.01) discard;
-  float hotCore = mix(0.18, 0.55, uCoreMix);
-  vec3 rgb = col * (0.85 + body * 0.22 + core * hotCore) + vRimCol * bloom * 0.72;
+  vec3 rgb = mix(vRimCol, bodyCol, body) * (0.94 + core * mix(0.06, 0.16, uCoreMix));
+  rgb = min(rgb, vec3(1.12));
   outColor = vec4(uPremultiply > 0.5 ? rgb * a : rgb, a);
 }
 `;
@@ -452,15 +760,16 @@ void main() {
     float a = clamp((sheath * 0.80 + core * 0.92 + rail * 0.68) * vAlpha, 0.0, 1.0);
     outColor = vec4(col * a, a);
   } else {
-    // SILKY TAPERED LUMINOUS RIBBON TRAIL (vUv.x: 0 = bullet head, 1 = wispy tail!)
+    // SILKY TAPERED LUMINOUS RIBBON TRAIL (vUv.x: 0 = bullet head, 1 = wispy tail! Restrained bloom!)
     float taper = 1.0 - vUv.x;
     float halfW = max(0.06, taper);
     if (d > halfW) discard;
     float nd = d / halfW;
-    float ribbonCore = exp(-nd * nd * 9.0);
-    float ribbonGlow = exp(-nd * 2.3) * (0.72 + 0.28 * uBloomBoost);
-    vec3 col = mix(vRimCol, vCoreCol, ribbonCore * 0.58);
-    float a = clamp((ribbonGlow * 0.70 + ribbonCore * 0.55) * taper * taper * vAlpha, 0.0, 0.88);
+    float ribbonCore = exp(-nd * nd * 11.0);
+    float ribbonBody = 1.0 - smoothstep(0.28, 0.92, nd);
+    float ribbonGlow = exp(-nd * 3.6) * (0.34 + 0.12 * uBloomBoost);
+    vec3 col = mix(vRimCol, vCoreCol, ribbonCore * 0.72);
+    float a = clamp((ribbonBody * 0.46 + ribbonCore * 0.52 + ribbonGlow * 0.24) * taper * taper * vAlpha, 0.0, 0.72);
     outColor = vec4(col * a, a);
   }
 }
@@ -507,11 +816,12 @@ in vec2 vUv;
 
 uniform sampler2D uTex;
 uniform float uAlpha;
-uniform float uBackdropScale; // 0.0 = pure hollow transparent line-art; 1.0 = readable dark glass backing
+uniform float uBackdropScale; // 0.0 = pure hollow transparent line-art; 1.0 = full authored color/pixel sprite
 uniform float uHitFlash;      // 0..1 bright white-gold impact flash
 uniform float uShock;         // 0..1 electric blue shock tint
 uniform float uBloomBoost;    // 0..1 selective glow boost on luminous linework
 uniform float uTime;
+uniform vec4 uTint;           // rgb = solid theme tint color, a = blend factor (0 = normal sprite, 1 = silhouette afterimage)
 
 out vec4 outColor;
 
@@ -519,28 +829,36 @@ void main() {
   vec4 tex = texture(uTex, vUv);
   if (tex.a < 0.01) discard;
 
-  // Separate luminous highlights from dark ink strokes so bloom/pulse enhances glow without washing out dark eyelashes
+  // Solid theme-tinted translucent silhouette mode for crisp Touhou pixel afterimage trails
+  if (uTint.a > 0.01) {
+    vec3 tinted = mix(tex.rgb, uTint.rgb, uTint.a);
+    outColor = vec4(tinted, clamp(tex.a * uAlpha, 0.0, 1.0));
+    return;
+  }
+
+  // Separate luminous highlights from dark ink strokes so bloom/pulse enhances glow without washing out dark outlines
   float lum = max(tex.r, max(tex.g, tex.b));
   float lineMask = smoothstep(0.14, 0.34, lum);
   float glowMask = smoothstep(0.55, 0.92, lum);
 
-  // When uBackdropScale == 1.0 (default frosted/translucent mode), preserve exact authored alpha & crisp dark eyelashes
+  // When uBackdropScale == 1.0, preserve exact authored pixel art alpha & crisp dark outlines
   float effectiveAlpha = tex.a * mix(uBackdropScale, 1.0, lineMask) * uAlpha;
   if (effectiveAlpha < 0.01) discard;
 
-  // Subtle astral shimmer strictly on bright edges/highlights (never washes out dark comic eyelashes!)
-  float pulse = 1.0 + (0.04 + 0.04 * uBloomBoost) * sin(uTime * 4.5 + vUv.y * 5.0) * glowMask;
+  // Subtle astral shimmer strictly on bright edges/highlights (never distorts pixel palette!)
+  float pulse = 1.0 + (0.025 + 0.025 * uBloomBoost) * sin(uTime * 4.5 + vUv.y * 5.0) * glowMask;
   vec3 rgb = tex.rgb * pulse;
 
   // Selective soft bloom lift on brightest glowing marks/rims only
-  rgb += tex.rgb * glowMask * 0.10 * uBloomBoost;
+  rgb += tex.rgb * glowMask * 0.08 * uBloomBoost;
 
-  // Shock electric tint & hit impact flash (preserves silhouette readability)
+  // Subtle shock tint & gentle hit shimmer — preserves rich character colors while keeping impact readable!
   if (uShock > 0.01) {
-    rgb = mix(rgb, vec3(0.35, 0.78, 1.0), uShock * (0.35 + 0.45 * lineMask));
+    rgb = mix(rgb, vec3(0.42, 0.82, 1.0), uShock * (0.08 + 0.14 * lineMask));
   }
   if (uHitFlash > 0.01) {
-    rgb = mix(rgb, vec3(1.0, 0.96, 0.82), uHitFlash * (0.28 + 0.65 * lineMask));
+    rgb = mix(rgb, vec3(1.0, 0.98, 0.92), uHitFlash * (0.06 + 0.13 * lineMask));
+    rgb += vec3(0.04, 0.038, 0.03) * uHitFlash * glowMask;
   }
 
   outColor = vec4(rgb, clamp(effectiveAlpha, 0.0, 1.0));

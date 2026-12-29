@@ -32,6 +32,21 @@ export interface RigBaseMetrics {
   readonly swayFreqRad?: number;
   readonly normalAlpha?: number;
   readonly focusAlpha?: number;
+  /** Crisp NEAREST pixel-art presentation options & separated visual-vs-waist anchors. */
+  readonly pixelArt?: boolean;
+  readonly visualOffsetX?: number;
+  readonly visualOffsetY?: number;
+  readonly breathScaleAmp?: number;
+  readonly breathFreqRad?: number;
+  readonly afterimageHex?: number;
+  readonly afterimageAlpha?: number;
+  readonly magicCircleRadius?: number;
+  readonly magicCircleCoreHex?: number;
+  readonly magicCircleRimHex?: number;
+  /** Optional Touhou-style multi-frame sprite sheet grid (e.g. 4 cols x 2 rows: Row0=Idle, Row1=MoveLeft/Cast). */
+  readonly sheetCols?: number;
+  readonly sheetRows?: number;
+  readonly sheetFps?: number;
 }
 
 export interface RigIdleMotion {
@@ -411,6 +426,16 @@ export function parseRigManifest(raw: unknown): RigManifest | null {
       swayFreqRad: optionalFiniteNum(rawMetrics.swayFreqRad),
       normalAlpha: optionalFiniteNum(rawMetrics.normalAlpha),
       focusAlpha: optionalFiniteNum(rawMetrics.focusAlpha),
+      pixelArt: typeof rawMetrics.pixelArt === 'boolean' ? rawMetrics.pixelArt : undefined,
+      visualOffsetX: optionalFiniteNum(rawMetrics.visualOffsetX),
+      visualOffsetY: optionalFiniteNum(rawMetrics.visualOffsetY),
+      breathScaleAmp: optionalFiniteNum(rawMetrics.breathScaleAmp),
+      breathFreqRad: optionalFiniteNum(rawMetrics.breathFreqRad),
+      afterimageHex: optionalFiniteNum(rawMetrics.afterimageHex),
+      afterimageAlpha: optionalFiniteNum(rawMetrics.afterimageAlpha),
+      magicCircleRadius: optionalFiniteNum(rawMetrics.magicCircleRadius),
+      magicCircleCoreHex: optionalFiniteNum(rawMetrics.magicCircleCoreHex),
+      magicCircleRimHex: optionalFiniteNum(rawMetrics.magicCircleRimHex),
     };
 
     rigs.set(slotId, {

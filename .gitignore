@@ -23,6 +23,11 @@ yarn-error.log*
 .env.*
 !.env.example
 
+# Python bytecode & local raw art sources (archives, web references, raw 2K sheets — kept locally, runtime assets live in apps/web/public/assets/)
+__pycache__/
+*.py[cod]
+assets-src/
+
 # Editor & OS files
 .vscode/*
 !.vscode/extensions.json

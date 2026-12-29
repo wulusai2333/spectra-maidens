@@ -20,8 +20,15 @@ export class ArcadeAudioEngine {
   private bgmVolume = 0.36;
   private sfxVolume = 0.44;
   private bossMode = false;
+  private extraMode = false;
   private paused = false;
+  private hiddenByTab = false;
   private tierLevel = 0; // 0: <50, 1: 50+ high arp, 2: 100+ shimmer harmony, 3: 150+ full drive
+  private stateInitialized = false;
+
+  // Global voice cap (prevents WebAudio node storms under dense danmaku)
+  private activeSfxVoices = 0;
+  private readonly maxSfxVoices = 16;
 
   // Per-SFX cooldown timestamps (ms)
   private readonly lastPlayed = new Map<string, number>();
@@ -29,6 +36,15 @@ export class ArcadeAudioEngine {
   // Step sequencer state
   private seqTimer: number | null = null;
   private seqStep = 0;
+  private readonly onVisibilityChange = () => {
+    this.hiddenByTab = typeof document !== 'undefined' && document.hidden;
+    if (!this.ctx) return;
+    if (this.hiddenByTab && this.ctx.state === 'running') {
+      void this.ctx.suspend();
+    } else if (!this.hiddenByTab && this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+  };
 
   unlock(): void {
     if (!this.ctx) {
@@ -78,8 +94,11 @@ export class ArcadeAudioEngine {
       for (let i = 0; i < sr; i++) data[i] = Math.random() * 2 - 1;
 
       this.startBgmLoop();
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', this.onVisibilityChange);
+      }
     }
-    if (this.ctx && this.ctx.state === 'suspended') {
+    if (this.ctx && this.ctx.state === 'suspended' && !this.hiddenByTab) {
       void this.ctx.resume();
     }
   }
@@ -102,19 +121,37 @@ export class ArcadeAudioEngine {
     if (this.sfxGain && this.ctx) this.sfxGain.gain.setTargetAtTime(this.sfxVolume, this.ctx.currentTime, 0.04);
   }
 
-  setState(paused: boolean, bossActive: boolean, tierLevel = 0): void {
+  setState(paused: boolean, bossActive: boolean, tierLevel = 0, extraMode = false): void {
+    const clampedTier = Math.max(0, Math.min(3, Math.floor(tierLevel)));
+    const pausedChanged = !this.stateInitialized || this.paused !== paused;
+    const bossChanged = !this.stateInitialized || this.bossMode !== bossActive;
+    const extraChanged = !this.stateInitialized || this.extraMode !== extraMode;
+    this.stateInitialized = true;
     this.paused = paused;
-    this.tierLevel = Math.max(0, Math.min(3, Math.floor(tierLevel)));
-    if (this.bgmFilter && this.ctx) {
-      this.bgmFilter.frequency.setTargetAtTime(paused ? 680 : 18000, this.ctx.currentTime, 0.08);
+    this.tierLevel = clampedTier;
+
+    if (pausedChanged) {
+      if (this.bgmFilter && this.ctx) {
+        this.bgmFilter.frequency.setTargetAtTime(paused ? 680 : 18000, this.ctx.currentTime, 0.08);
+      }
+      if (this.bgmGain && this.ctx) {
+        this.bgmGain.gain.setTargetAtTime(paused ? this.bgmVolume * 0.45 : this.bgmVolume, this.ctx.currentTime, 0.08);
+      }
     }
-    if (this.bgmGain && this.ctx) {
-      this.bgmGain.gain.setTargetAtTime(paused ? this.bgmVolume * 0.45 : this.bgmVolume, this.ctx.currentTime, 0.08);
-    }
-    if (this.bossMode !== bossActive) {
+    if (bossChanged || extraChanged) {
       this.bossMode = bossActive;
+      this.extraMode = extraMode;
       this.restartBgmInterval();
     }
+  }
+
+  private reserveVoice(durationMs: number): boolean {
+    if (this.activeSfxVoices >= this.maxSfxVoices) return false;
+    this.activeSfxVoices++;
+    window.setTimeout(() => {
+      this.activeSfxVoices = Math.max(0, this.activeSfxVoices - 1);
+    }, Math.max(40, durationMs));
+    return true;
   }
 
   ingestCues(cues: readonly CueEvent[]): void {
@@ -383,6 +420,111 @@ export class ArcadeAudioEngine {
         break;
       }
 
+      case 'sfx.pickup_collect': {
+        if (!this.canPlay(kind, nowMs, 38) || !this.reserveVoice(95)) return;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        const f0 = 880 * pitch;
+        osc.frequency.setValueAtTime(f0, t);
+        osc.frequency.exponentialRampToValueAtTime(f0 * 1.48, t + 0.065);
+        g.gain.setValueAtTime(0.085 * intensity, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(t);
+        osc.stop(t + 0.085);
+        break;
+      }
+
+      case 'sfx.miss_burst': {
+        // Classic Touhou-inspired "Pichuun" descending sine + crisp noise burst
+        if (!this.canPlay(kind, nowMs, 180) || !this.reserveVoice(480)) return;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(1180, t);
+        osc.frequency.exponentialRampToValueAtTime(110, t + 0.42);
+        g.gain.setValueAtTime(0.24, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.45);
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(t);
+        osc.stop(t + 0.46);
+        break;
+      }
+
+      case 'sfx.extend_fanfare': {
+        // Bright 1UP / Extend arpeggio!
+        if (!this.canPlay(kind, nowMs, 260) || !this.reserveVoice(600)) return;
+        [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((freq, idx) => {
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = 'triangle';
+          const st = t + idx * 0.065;
+          osc.frequency.setValueAtTime(freq, st);
+          g.gain.setValueAtTime(0.18, st);
+          g.gain.exponentialRampToValueAtTime(0.001, st + 0.24);
+          osc.connect(g);
+          g.connect(dest);
+          osc.start(st);
+          osc.stop(st + 0.26);
+        });
+        break;
+      }
+
+      case 'sfx.countdown_tick': {
+        if (!this.canPlay(kind, nowMs, 220) || !this.reserveVoice(90)) return;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(1480 * pitch, t);
+        g.gain.setValueAtTime(0.08 * intensity, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
+        osc.connect(g);
+        g.connect(dest);
+        osc.start(t);
+        osc.stop(t + 0.065);
+        break;
+      }
+
+      case 'sfx.ceasefire_alert': {
+        if (!this.canPlay(kind, nowMs, 260) || !this.reserveVoice(320)) return;
+        [440, 311.13].forEach((freq, idx) => {
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = 'sawtooth';
+          const st = t + idx * 0.11;
+          osc.frequency.setValueAtTime(freq, st);
+          osc.frequency.exponentialRampToValueAtTime(freq * 0.72, st + 0.11);
+          g.gain.setValueAtTime(0.14, st);
+          g.gain.exponentialRampToValueAtTime(0.001, st + 0.13);
+          osc.connect(g);
+          g.connect(dest);
+          osc.start(st);
+          osc.stop(st + 0.14);
+        });
+        break;
+      }
+
+      case 'sfx.spell_bonus': {
+        if (!this.canPlay(kind, nowMs, 240) || !this.reserveVoice(520)) return;
+        [659.25, 880, 1174.66, 1567.98].forEach((freq, idx) => {
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = 'sine';
+          const st = t + idx * 0.055;
+          osc.frequency.setValueAtTime(freq, st);
+          g.gain.setValueAtTime(0.16, st);
+          g.gain.exponentialRampToValueAtTime(0.001, st + 0.25);
+          osc.connect(g);
+          g.connect(dest);
+          osc.start(st);
+          osc.stop(st + 0.26);
+        });
+        break;
+      }
+
       default:
         break;
     }
@@ -400,7 +542,9 @@ export class ArcadeAudioEngine {
       this.seqTimer = null;
     }
     if (!this.ctx) return;
-    const bpm = this.bossMode ? 164 : 144;
+    const bpm = this.extraMode
+      ? (this.bossMode ? 178 : 168)
+      : (this.bossMode ? 164 : 144);
     const stepMs = (60 / bpm / 4) * 1000; // 16th-note pulse
     this.seqTimer = window.setInterval(() => this.tickSequencer(), stepMs);
   }
@@ -413,7 +557,7 @@ export class ArcadeAudioEngine {
     const step = this.seqStep++ % 32;
     const t = ctx.currentTime + 0.01;
 
-    // Arcade energetic D-minor / Boss F#-minor 32-step patterns (MIDI notes)
+    // Arcade energetic D-minor / Boss F#-minor / Extra Stage 7 G#-minor high-tension 32-step patterns
     const normalLead = [
       74, 0, 77, 0, 81, 0, 79, 77, 74, 0, 72, 0, 74, 0, 69, 0,
       70, 0, 74, 0, 77, 0, 81, 79, 77, 0, 76, 0, 72, 74, 76, 0,
@@ -430,9 +574,23 @@ export class ArcadeAudioEngine {
       42, 54, 42, 54, 42, 54, 45, 57, 40, 52, 40, 52, 38, 50, 40, 52,
       42, 54, 42, 54, 45, 57, 47, 59, 49, 61, 47, 59, 45, 57, 44, 56,
     ];
+    // Extra Stage 7 (深夜降智星海 · 降智龙 & 糖包): Hyper-kinetic G#-minor arcade Touhou Extra theme!
+    const extraLead = this.bossMode
+      ? [
+          80, 83, 87, 92, 90, 87, 85, 83, 80, 83, 87, 90, 92, 95, 92, 87,
+          88, 87, 85, 83, 80, 83, 87, 92, 95, 92, 90, 87, 85, 87, 90, 92,
+        ]
+      : [
+          80, 0, 83, 87, 85, 0, 83, 80, 79, 0, 83, 85, 87, 0, 92, 0,
+          90, 87, 85, 83, 80, 0, 83, 87, 85, 83, 80, 79, 80, 83, 87, 0,
+        ];
+    const extraBass = [
+      44, 56, 44, 56, 47, 59, 44, 56, 40, 52, 40, 52, 42, 54, 44, 56,
+      40, 52, 44, 56, 47, 59, 49, 61, 51, 63, 49, 61, 47, 59, 46, 58,
+    ];
 
-    const lead = this.bossMode ? bossLead : normalLead;
-    const bass = this.bossMode ? bossBass : normalBass;
+    const lead = this.extraMode ? extraLead : (this.bossMode ? bossLead : normalLead);
+    const bass = this.extraMode ? extraBass : (this.bossMode ? bossBass : normalBass);
     const midiToHz = (m: number) => 440 * Math.pow(2, (m - 69) / 12);
 
     // Lead voice (classic arcade square wave)
@@ -466,8 +624,8 @@ export class ArcadeAudioEngine {
     }
 
     // Milestone-Tier Dynamic BGM Evolution!
-    // Depth 50+ (tier >= 1): activates bright 16th-note high arpeggio shimmer!
-    if (!this.paused && (this.tierLevel >= 1 || this.bossMode)) {
+    // Depth 50+ (tier >= 1) or Boss / Extra: activates bright 16th-note high arpeggio shimmer!
+    if (!this.paused && (this.tierLevel >= 1 || this.bossMode || this.extraMode)) {
       const normalArp = [
         86, 89, 93, 89, 86, 89, 93, 96, 82, 86, 89, 86, 84, 88, 91, 88,
         82, 86, 89, 93, 84, 88, 91, 96, 86, 89, 93, 98, 93, 91, 89, 88,
@@ -476,8 +634,12 @@ export class ArcadeAudioEngine {
         90, 93, 97, 93, 90, 93, 97, 100, 88, 92, 95, 92, 86, 90, 93, 90,
         90, 93, 97, 102, 93, 97, 100, 97, 95, 92, 88, 92, 93, 97, 102, 97,
       ];
-      const arpNote = (this.bossMode ? bossArp : normalArp)[step]!;
-      if (arpNote > 0 && (this.tierLevel >= 2 || step % 2 === 0)) {
+      const extraArp = [
+        92, 95, 99, 104, 99, 95, 92, 95, 90, 94, 97, 102, 97, 94, 90, 94,
+        88, 92, 95, 99, 92, 95, 99, 104, 95, 99, 102, 107, 104, 99, 95, 94,
+      ];
+      const arpNote = (this.extraMode ? extraArp : (this.bossMode ? bossArp : normalArp))[step]!;
+      if (arpNote > 0 && (this.tierLevel >= 2 || this.extraMode || step % 2 === 0)) {
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         osc.type = 'triangle';
@@ -509,8 +671,22 @@ export class ArcadeAudioEngine {
       osc.stop(t + 0.17);
     }
 
+    // Depth 150+ (tier >= 3): full-drive octave bell lead sparkle on strong beats!
+    if (!this.paused && this.tierLevel >= 3 && lNote > 0 && step % 2 === 0) {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(midiToHz(lNote + 12), t);
+      g.gain.setValueAtTime(0.045, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+      osc.connect(g);
+      g.connect(dest);
+      osc.start(t);
+      osc.stop(t + 0.13);
+    }
+
     // Crisp arcade hi-hat & kick on beats
-    if (!this.paused && this.noiseBuf && step % 2 === 0) {
+    if (!this.paused && this.noiseBuf && (step % 2 === 0 || this.tierLevel >= 3)) {
       const isKick = step % 4 === 0;
       if (isKick) {
         const k = ctx.createOscillator();
@@ -544,6 +720,9 @@ export class ArcadeAudioEngine {
 
   dispose(): void {
     if (this.seqTimer !== null) window.clearInterval(this.seqTimer);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    }
     if (this.ctx) void this.ctx.close();
   }
 }

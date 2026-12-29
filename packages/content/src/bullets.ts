@@ -33,14 +33,14 @@ export function registerBulletRecipes(registry: ContentRegistry): void {
     ],
   });
 
-  // 3. Crimson Homing Talisman (Phase 0 graceful spread -> Phase 1 sharp homing + AoE blast + cluster petals)
+  // 3. Crimson Homing Seeker (Phase 0 symmetric fan spread -> Phase 1 sharp homing + AoE blast + cluster seekers)
   registry.registerBullet({
     id: 'bullet.homing_cluster',
     visualId: 'vis.homing_talisman',
     radius: 7,
     ttlTicks: 185,
     phases: [
-      { durationTicks: 14, motionId: 'motion.curve', params: [1.8, -120] },
+      { durationTicks: 12, motionId: 'motion.linear', params: [-140] },
       {
         durationTicks: 0,
         motionId: 'motion.homing',
@@ -349,6 +349,227 @@ export function registerBulletRecipes(registry: ContentRegistry): void {
     ],
   });
 
+  // ---- Phase 4C Sculpted Character Signature Bullets (Incremental Slot 0 — 18 distinct feels!) ----
+
+  // DeepSeek: Piercing whale needle that splits into homing mini-needles on hit
+  registry.registerBullet({
+    id: 'bullet.sig_whale_needle',
+    visualId: 'vis.pulse_needle',
+    radius: 7,
+    ttlTicks: 105,
+    pierce: 3,
+    phases: [{ durationTicks: 0, motionId: 'motion.linear', params: [340] }],
+    payloads: [
+      {
+        kind: 'sub_emit',
+        trigger: 'onHit',
+        subEmitId: 'emit.aimed_fan',
+        subBulletId: 'bullet.homing_mini',
+        subCount: 2,
+        subSpeed: 540,
+        damageMul: 0.42,
+        maxDepth: 1,
+      },
+    ],
+  });
+
+  // Doubao: Warm bouncing donut star that ricochets once off arena walls then homes in!
+  registry.registerBullet({
+    id: 'bullet.sig_donut_bounce',
+    visualId: 'vis.aegis_counter_star',
+    radius: 8,
+    ttlTicks: 165,
+    pierce: 1,
+    phases: [
+      { durationTicks: 52, motionId: 'motion.bounce_wall', params: [1] },
+      {
+        durationTicks: 0,
+        motionId: 'motion.homing',
+        params: [8.8, 560, 820],
+        onEnter: { speedMul: 1.12, reAim: 'nearest_enemy' },
+      },
+    ],
+  });
+
+  // Qwen: Folding-fan graceful sakura petals (bloom outward -> gentle pause -> swirl chase)
+  registry.registerBullet({
+    id: 'bullet.sig_qwen_fan',
+    visualId: 'vis.sakura_petal',
+    radius: 7.5,
+    ttlTicks: 135,
+    pierce: 1,
+    phases: [
+      { durationTicks: 18, motionId: 'motion.curve', params: [1.35, -80] },
+      { durationTicks: 8, motionId: 'motion.pause_hover', params: [0.85, 5.2] },
+      {
+        durationTicks: 0,
+        motionId: 'motion.homing',
+        params: [6.8, 580, 780],
+        onEnter: { speedMul: 2.1, reAim: 'nearest_enemy' },
+      },
+    ],
+  });
+
+  // Kimi: Long-context sinusoidal lunar flute serpent wave with resonance detonation!
+  registry.registerBullet({
+    id: 'bullet.sig_kimi_serpent',
+    visualId: 'vis.tuning_wave',
+    radius: 10,
+    ttlTicks: 135,
+    pierce: 6,
+    phases: [{ durationTicks: 0, motionId: 'motion.sine_wave', params: [11.5, 210] }],
+    payloads: [
+      { kind: 'resonance_mark', trigger: 'onHit', radius: 120, damageMul: 2.0, stackThreshold: 3 },
+    ],
+  });
+
+  // GLM: Twin-ear foxfire petal that curves gently then darts with mini blossom
+  registry.registerBullet({
+    id: 'bullet.sig_glm_foxfire',
+    visualId: 'vis.sakura_mini',
+    radius: 7,
+    ttlTicks: 118,
+    pierce: 1,
+    phases: [
+      { durationTicks: 24, motionId: 'motion.curve', params: [2.1, 140] },
+      { durationTicks: 0, motionId: 'motion.homing', params: [7.5, 560, 860] },
+    ],
+    payloads: [{ kind: 'aoe_blast', trigger: 'onHit', radius: 52, damageMul: 0.45 }],
+  });
+
+  // MiniMax: Camera-shutter acoustic wave with crisp splash flash on hit
+  registry.registerBullet({
+    id: 'bullet.sig_minimax_flash',
+    visualId: 'vis.moon_shard',
+    radius: 8,
+    ttlTicks: 100,
+    pierce: 2,
+    phases: [{ durationTicks: 0, motionId: 'motion.linear', params: [240] }],
+    payloads: [{ kind: 'aoe_blast', trigger: 'onHit', radius: 72, damageMul: 0.55 }],
+  });
+
+  // MiMo: Ultra-snappy flash-homing rabbit star bolt
+  registry.registerBullet({
+    id: 'bullet.sig_mimo_bolt',
+    visualId: 'vis.homing_talisman',
+    radius: 6.5,
+    ttlTicks: 125,
+    pierce: 0,
+    phases: [
+      { durationTicks: 8, motionId: 'motion.linear', params: [280] },
+      { durationTicks: 0, motionId: 'motion.homing', params: [10.5, 760, 980] },
+    ],
+  });
+
+  // Seedance: Frame-skipping temporal dart (brief frame-freeze hover -> hyper-velocity pierce lunge!)
+  registry.registerBullet({
+    id: 'bullet.sig_seed_frame',
+    visualId: 'vis.pulse_needle',
+    radius: 7.5,
+    ttlTicks: 118,
+    pierce: 4,
+    phases: [
+      { durationTicks: 12, motionId: 'motion.linear', params: [-240] },
+      { durationTicks: 9, motionId: 'motion.pause_hover', params: [0.80, 9.0] },
+      {
+        durationTicks: 0,
+        motionId: 'motion.linear',
+        params: [680],
+        onEnter: { speedMul: 3.4, reAim: 'nearest_enemy', cue: 'vfx.spark_burst' },
+      },
+    ],
+  });
+
+  // Mistral: True Boomerang Baguette Blade (arcs out -> spins at apex -> returns to player slicing twice!)
+  registry.registerBullet({
+    id: 'bullet.sig_baguette_boomerang',
+    visualId: 'vis.moon_crescent',
+    radius: 13,
+    ttlTicks: 175,
+    pierce: 8,
+    returnBuff: true,
+    phases: [
+      { durationTicks: 30, motionId: 'motion.boomerang', params: [620, 12] },
+      { durationTicks: 12, motionId: 'motion.pause_hover', params: [0.84, 15.0] },
+      {
+        durationTicks: 0,
+        motionId: 'motion.return_player',
+        params: [9.2, 720, 880],
+        onEnter: { speedMul: 1.5, reAim: 'player' },
+      },
+    ],
+  });
+
+  // Llama: Open-source weight herd bolt with chain shockwave on kill
+  registry.registerBullet({
+    id: 'bullet.sig_llama_herd',
+    visualId: 'vis.pulse_rice',
+    radius: 7,
+    ttlTicks: 105,
+    pierce: 2,
+    phases: [{ durationTicks: 0, motionId: 'motion.linear', params: [220] }],
+    payloads: [{ kind: 'chain_blast_on_kill', trigger: 'onKill', radius: 115, damageMul: 0.9 }],
+  });
+
+  // Hunyuan: Expanding 3D Taiji ring wave with resonance mark
+  registry.registerBullet({
+    id: 'bullet.sig_hunyuan_ring',
+    visualId: 'vis.tuning_wave',
+    radius: 11,
+    ttlTicks: 110,
+    pierce: 5,
+    growRate: 24,
+    phases: [{ durationTicks: 0, motionId: 'motion.linear', params: [160] }],
+    payloads: [{ kind: 'resonance_mark', trigger: 'onHit', radius: 125, damageMul: 2.1, stackThreshold: 3 }],
+  });
+
+  // LongCat: Express delivery turbo homing talisman
+  registry.registerBullet({
+    id: 'bullet.sig_longcat_express',
+    visualId: 'vis.shrine_talisman',
+    radius: 7,
+    ttlTicks: 135,
+    pierce: 1,
+    phases: [
+      { durationTicks: 10, motionId: 'motion.linear', params: [320] },
+      { durationTicks: 0, motionId: 'motion.homing', params: [9.4, 720, 940] },
+    ],
+  });
+
+  // StepFun: Hyper-dimensional star lance that splits into twin refracted shards on hit
+  registry.registerBullet({
+    id: 'bullet.sig_stepfun_prism',
+    visualId: 'vis.rainbow_star',
+    radius: 7.5,
+    ttlTicks: 112,
+    pierce: 3,
+    phases: [{ durationTicks: 0, motionId: 'motion.linear', params: [380] }],
+    payloads: [
+      {
+        kind: 'sub_emit',
+        trigger: 'onHit',
+        subEmitId: 'emit.wing_mirror',
+        subBulletId: 'bullet.pulse_rice',
+        subCount: 2,
+        subSpeed: 760,
+        damageMul: 0.44,
+        maxDepth: 1,
+      },
+    ],
+  });
+
+  // Ernie: Ink-jade barrier pulse that clears hostile bullets in flight & emits a mini counter-pulse on hit!
+  registry.registerBullet({
+    id: 'bullet.sig_ernie_aegis',
+    visualId: 'vis.aegis_counter_star',
+    radius: 9,
+    ttlTicks: 102,
+    pierce: 2,
+    cancelEnemyBullets: true,
+    phases: [{ durationTicks: 0, motionId: 'motion.linear', params: [200] }],
+    payloads: [{ kind: 'cancel_enemy_bullets', trigger: 'onHit', radius: 68 }],
+  });
+
   registry.registerBullet({
     id: 'bullet.tuning_finale',
     visualId: 'vis.tuning_chord',
@@ -394,5 +615,97 @@ export function registerBulletRecipes(registry: ContentRegistry): void {
     radius: 7.5,
     ttlTicks: 240,
     phases: [{ durationTicks: 0, motionId: 'motion.linear', params: [220] }],
+  });
+
+  // ---- Symmetrical Boss Spell Bullet Archetypes ----
+  registry.registerBullet({
+    id: 'bullet.enemy_boss_kunai',
+    visualId: 'vis.enemy_boss_kunai',
+    radius: 7.5,
+    ttlTicks: 340,
+    phases: [{ durationTicks: 0, motionId: 'motion.linear', params: [0] }],
+  });
+
+  registry.registerBullet({
+    id: 'bullet.enemy_boss_star',
+    visualId: 'vis.enemy_boss_star',
+    radius: 8.5,
+    ttlTicks: 380,
+    phases: [{ durationTicks: 0, motionId: 'motion.linear', params: [0] }],
+  });
+
+  registry.registerBullet({
+    id: 'bullet.enemy_boss_rosette',
+    visualId: 'vis.enemy_boss_rosette',
+    radius: 8.5,
+    ttlTicks: 380,
+    phases: [{ durationTicks: 0, motionId: 'motion.linear', params: [0] }],
+  });
+
+  registry.registerBullet({
+    id: 'bullet.enemy_boss_petal',
+    visualId: 'vis.enemy_boss_petal',
+    radius: 8,
+    ttlTicks: 380,
+    phases: [{ durationTicks: 0, motionId: 'motion.linear', params: [0] }],
+  });
+
+  // ---- Phase 4B Boss Spectacle Bullet Primitives (Wall Bounce, Pause-Reaim, Geometric Twist, Swirling Petal) ----
+  registry.registerBullet({
+    id: 'bullet.enemy_boss_bounce_orb',
+    visualId: 'vis.enemy_boss_star',
+    radius: 8.5,
+    ttlTicks: 460,
+    phases: [{ durationTicks: 0, motionId: 'motion.enemy_bounce', params: [1, 0x38bdf8, 1.08] }],
+  });
+
+  registry.registerBullet({
+    id: 'bullet.enemy_boss_bounce_kunai',
+    visualId: 'vis.enemy_boss_kunai',
+    radius: 7.5,
+    ttlTicks: 460,
+    phases: [{ durationTicks: 0, motionId: 'motion.enemy_bounce', params: [1, 0xfacc15, 1.12] }],
+  });
+
+  registry.registerBullet({
+    id: 'bullet.enemy_boss_pause_reaim',
+    visualId: 'vis.enemy_boss_kunai',
+    radius: 7.5,
+    ttlTicks: 440,
+    phases: [
+      { durationTicks: 30, motionId: 'motion.pause_hover', params: [0.91, 3.0] },
+      { durationTicks: 22, motionId: 'motion.pause_hover', params: [0.80, 7.5] },
+      {
+        durationTicks: 0,
+        motionId: 'motion.linear',
+        params: [145],
+        onEnter: { speedMul: 1.05, reAim: 'player', cue: 'vfx.spark_burst' },
+      },
+    ],
+  });
+
+  registry.registerBullet({
+    id: 'bullet.enemy_boss_pause_turn',
+    visualId: 'vis.enemy_boss_rosette',
+    radius: 8,
+    ttlTicks: 440,
+    phases: [
+      { durationTicks: 28, motionId: 'motion.pause_hover', params: [0.92, 2.5] },
+      { durationTicks: 18, motionId: 'motion.pause_hover', params: [0.82, 6.0] },
+      {
+        durationTicks: 0,
+        motionId: 'motion.linear',
+        params: [85],
+        onEnter: { speedMul: 0.96, reAim: 'turn_offset', turnOffsetRad: 0.68 },
+      },
+    ],
+  });
+
+  registry.registerBullet({
+    id: 'bullet.enemy_boss_curve_petal',
+    visualId: 'vis.enemy_boss_petal',
+    radius: 8,
+    ttlTicks: 420,
+    phases: [{ durationTicks: 0, motionId: 'motion.enemy_curve_accel', params: [0.68, 50, 390] }],
   });
 }

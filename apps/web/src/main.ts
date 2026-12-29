@@ -1,29 +1,152 @@
 import './styles.css';
-import { createRenderSnapshot, FIXED_DT, SPRITE_AVATAR_A, SPRITE_MAJOR_A } from '@danmaku/core';
-import { GameWorld, type GameSaveState, type HudTelemetry } from '@danmaku/engine';
+import { createInstanceLayer, createRenderSnapshot, FIXED_DT, SPRITE_AVATAR_A, SPRITE_MAJOR_A } from '@danmaku/core';
+import {
+  ALL_TOUHOU_SPELLS,
+  ALL_TOUHOU_SPELLS_WITH_EXTRA,
+  ALL_TOUHOU_STAGES,
+  EXTRA_TOUHOU_SPELLS,
+  GameWorld,
+  getPrestigeUpgradeCost,
+  PRESTIGE_UPGRADE_DEFS,
+  rosterSpriteSlot,
+  TOUHOU_DIFFICULTIES,
+  type AutoPlayPreset,
+  type BuffStrategy,
+  type EvolutionMode,
+  type GameMode,
+  type GameSaveState,
+  type HudTelemetry,
+  type LabRuleSim,
+  type TouhouDifficulty,
+} from '@danmaku/engine';
 import { buildDefaultCatalog } from '@danmaku/content';
-import { WebGLDanmakuRenderer } from '@danmaku/render-webgl';
+import {
+  characterToBaseMetrics,
+  findRosterCharacter,
+  parsePixelRosterManifest,
+  pickEncounterCharacter,
+  PIXEL_ROSTER_TIERS,
+  resolveCharacterPortraitUrl,
+  resolveCharacterRuntimeSprite,
+  resolveCharacterSpriteUrl,
+  WebGLDanmakuRenderer,
+  type PixelRosterCharacter,
+  type PixelRosterManifest,
+  type PixelRosterTier,
+} from '@danmaku/render-webgl';
 import { ArcadeAudioEngine } from '@danmaku/audio';
 import { InputController } from './input';
 import { FloatingTextOverlay } from './floating-text';
 
 const SAVE_STORAGE_KEY = 'prism-danmaku:save:v1';
 const PREFS_STORAGE_KEY = 'prism-danmaku:prefs:v1';
+const ARCHIVE_STORAGE_KEY = 'prism-danmaku:archive:v1';
+const DEV_UNLOCK_KEY = 'prism-danmaku:dev_unlock:v1';
+const IS_DEV_BUILD = Boolean((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV);
+
+function loadDevUnlockFlag(): boolean {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('dev') === '1') return true;
+    if (params.get('release') === '1') return false;
+    const saved = window.localStorage.getItem(DEV_UNLOCK_KEY);
+    if (saved === '1') return true;
+    if (saved === '0') return false;
+  } catch {
+    // Ignore storage / URL errors
+  }
+  return IS_DEV_BUILD;
+}
+
+function saveDevUnlockFlag(on: boolean): void {
+  try {
+    window.localStorage.setItem(DEV_UNLOCK_KEY, on ? '1' : '0');
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 interface UserPrefs {
   bgmVol: number;
   sfxVol: number;
+  muted: boolean;
   bulletVisPct: number;
   enemyVisPct: number;
   fxIntensityPct: number;
   alwaysShowHitbox: boolean;
   bloomEnabled: boolean;
   useLineArtSprites: boolean;
-  spriteBackdropOn: boolean;
+  afterimagesEnabled: boolean;
+  cutinsEnabled: boolean;
   floatTextEnabled: boolean;
   dragSensPct: number;
   qualityTier: 'low' | 'medium' | 'high';
-  autoEvolutionMode: 'modal' | 'auto' | 'manual';
+  autoEvolutionMode: EvolutionMode;
+  buffStrategy: BuffStrategy;
+  playerCharId: string;
+  playerTier: PixelRosterTier;
+  bossPinId: string;
+  touhouDifficulty: TouhouDifficulty;
+}
+
+interface TouhouDifficultyRecord {
+  hiScore: number;
+  cleared: boolean;
+  oneCC: boolean;
+}
+
+interface ArchiveStore {
+  touhouRecords: Record<TouhouDifficulty, TouhouDifficultyRecord>;
+  spellsSeen: string[];
+  spellsCaptured: string[];
+}
+
+function createDefaultArchive(): ArchiveStore {
+  return {
+    touhouRecords: {
+      easy: { hiScore: 0, cleared: false, oneCC: false },
+      normal: { hiScore: 0, cleared: false, oneCC: false },
+      hard: { hiScore: 0, cleared: false, oneCC: false },
+      lunatic: { hiScore: 0, cleared: false, oneCC: false },
+    },
+    spellsSeen: [],
+    spellsCaptured: [],
+  };
+}
+
+function loadArchive(): ArchiveStore {
+  const def = createDefaultArchive();
+  try {
+    const raw = window.localStorage.getItem(ARCHIVE_STORAGE_KEY);
+    if (!raw) return def;
+    const p = JSON.parse(raw) as Partial<ArchiveStore>;
+    const out = createDefaultArchive();
+    if (p.touhouRecords) {
+      for (const d of ['easy', 'normal', 'hard', 'lunatic'] as const) {
+        const rec = p.touhouRecords[d];
+        if (rec) {
+          out.touhouRecords[d] = {
+            hiScore: Number.isFinite(rec.hiScore) ? Math.max(0, Math.floor(rec.hiScore)) : 0,
+            cleared: !!rec.cleared,
+            oneCC: !!rec.oneCC,
+          };
+        }
+      }
+    }
+    if (Array.isArray(p.spellsSeen)) out.spellsSeen = p.spellsSeen.filter((s): s is string => typeof s === 'string');
+    if (Array.isArray(p.spellsCaptured)) out.spellsCaptured = p.spellsCaptured.filter((s): s is string => typeof s === 'string');
+    return out;
+  } catch {
+    return def;
+  }
+}
+
+function saveArchive(store: ArchiveStore): void {
+  try {
+    window.localStorage.setItem(ARCHIVE_STORAGE_KEY, JSON.stringify(store));
+  } catch {
+    // Ignore storage errors
+  }
 }
 
 function loadSavedRun(): GameSaveState | null {
@@ -35,7 +158,7 @@ function loadSavedRun(): GameSaveState | null {
       return parsed;
     }
   } catch {
-    // Ignore storage access errors in private/restricted browsers
+    // Ignore
   }
   return null;
 }
@@ -53,17 +176,24 @@ function loadPrefs(): UserPrefs {
   const defaults: UserPrefs = {
     bgmVol: 36,
     sfxVol: 44,
+    muted: false,
     bulletVisPct: 100,
     enemyVisPct: 48,
     fxIntensityPct: 100,
     alwaysShowHitbox: false,
     bloomEnabled: true,
     useLineArtSprites: true,
-    spriteBackdropOn: true,
+    afterimagesEnabled: true,
+    cutinsEnabled: true,
     floatTextEnabled: true,
     dragSensPct: 100,
     qualityTier: 'high',
-    autoEvolutionMode: 'modal',
+    autoEvolutionMode: 'important',
+    buffStrategy: 'offense',
+    playerCharId: 'deepseek',
+    playerTier: 'q',
+    bossPinId: 'auto',
+    touhouDifficulty: 'normal',
   };
   try {
     const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
@@ -72,17 +202,30 @@ function loadPrefs(): UserPrefs {
     return {
       bgmVol: typeof p.bgmVol === 'number' ? Math.max(0, Math.min(100, p.bgmVol)) : defaults.bgmVol,
       sfxVol: typeof p.sfxVol === 'number' ? Math.max(0, Math.min(100, p.sfxVol)) : defaults.sfxVol,
+      muted: !!p.muted,
       bulletVisPct: typeof p.bulletVisPct === 'number' ? Math.max(15, Math.min(100, p.bulletVisPct)) : defaults.bulletVisPct,
       enemyVisPct: typeof p.enemyVisPct === 'number' ? Math.max(30, Math.min(80, p.enemyVisPct)) : defaults.enemyVisPct,
       fxIntensityPct: typeof p.fxIntensityPct === 'number' ? Math.max(25, Math.min(100, p.fxIntensityPct)) : defaults.fxIntensityPct,
       alwaysShowHitbox: !!p.alwaysShowHitbox,
       bloomEnabled: p.bloomEnabled ?? defaults.bloomEnabled,
       useLineArtSprites: p.useLineArtSprites ?? defaults.useLineArtSprites,
-      spriteBackdropOn: p.spriteBackdropOn ?? defaults.spriteBackdropOn,
+      afterimagesEnabled: p.afterimagesEnabled ?? defaults.afterimagesEnabled,
+      cutinsEnabled: p.cutinsEnabled ?? defaults.cutinsEnabled,
       floatTextEnabled: p.floatTextEnabled ?? defaults.floatTextEnabled,
       dragSensPct: typeof p.dragSensPct === 'number' ? Math.max(60, Math.min(200, p.dragSensPct)) : defaults.dragSensPct,
       qualityTier: p.qualityTier === 'low' || p.qualityTier === 'medium' || p.qualityTier === 'high' ? p.qualityTier : defaults.qualityTier,
-      autoEvolutionMode: p.autoEvolutionMode === 'auto' || p.autoEvolutionMode === 'manual' || p.autoEvolutionMode === 'modal' ? p.autoEvolutionMode : defaults.autoEvolutionMode,
+      autoEvolutionMode:
+        p.autoEvolutionMode === 'important' || p.autoEvolutionMode === 'auto' || p.autoEvolutionMode === 'manual'
+          ? p.autoEvolutionMode
+          : defaults.autoEvolutionMode,
+      buffStrategy:
+        p.buffStrategy === 'offense' || p.buffStrategy === 'cadence' || p.buffStrategy === 'graze' || p.buffStrategy === 'balanced' || p.buffStrategy === 'random'
+          ? p.buffStrategy
+          : defaults.buffStrategy,
+      playerCharId: typeof p.playerCharId === 'string' && p.playerCharId.length > 0 ? p.playerCharId : defaults.playerCharId,
+      playerTier: p.playerTier === 'q' || p.playerTier === 'chibi' || p.playerTier === 'adult' ? p.playerTier : defaults.playerTier,
+      bossPinId: typeof p.bossPinId === 'string' && p.bossPinId.length > 0 ? p.bossPinId : defaults.bossPinId,
+      touhouDifficulty: p.touhouDifficulty === 'easy' || p.touhouDifficulty === 'normal' || p.touhouDifficulty === 'hard' || p.touhouDifficulty === 'lunatic' ? p.touhouDifficulty : defaults.touhouDifficulty,
     };
   } catch {
     return defaults;
@@ -101,15 +244,18 @@ function cssColor(hex: number): string {
   return `#${(hex & 0xffffff).toString(16).padStart(6, '0')}`;
 }
 
+function formatScore9(score: number): string {
+  return Math.max(0, Math.floor(score)).toLocaleString('en-US').padStart(9, '0');
+}
+
 function bootstrap(): void {
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
   const textCanvas = document.getElementById('text-canvas') as HTMLCanvasElement;
   const catalog = buildDefaultCatalog();
   const world = new GameWorld(catalog, { mode: 'sandbox', seed: 2026 });
   const renderer = new WebGLDanmakuRenderer(canvas);
-  // Load Route A transparent neon line-art sprites + Sprite Rig manifest (seamless fallback until atlas PNGs are present)
-  void renderer.loadSpriteTexture(SPRITE_AVATAR_A, '/assets/sprites/player_whale_sprite.png');
-  void renderer.loadSpriteTexture(SPRITE_MAJOR_A, '/assets/sprites/boss_dragon_sprite.png');
+  void renderer.loadSpriteTexture(SPRITE_AVATAR_A, '/assets/sprites/player_whale_pixel.png', true);
+  void renderer.loadSpriteTexture(SPRITE_MAJOR_A, '/assets/sprites/boss_dragon_pixel.png', true);
   void renderer.loadRigManifest('/assets/sprites/rig-manifest.json');
   const floatText = new FloatingTextOverlay(textCanvas);
   const audio = new ArcadeAudioEngine();
@@ -121,20 +267,21 @@ function bootstrap(): void {
     allied: 16384,
     hostile: 4096,
     orbitals: 64,
+    pickups: 512,
   });
+  if (!snapshot.pickups) {
+    (snapshot as { pickups: ReturnType<typeof createInstanceLayer> }).pickups = createInstanceLayer(512);
+  }
 
-  const input = new InputController(canvas, () => renderer.viewport, {
-    onAudioUnlock: () => audio.unlock(),
-    onToggleMute: () => toggleMute(),
-    onTogglePause: () => togglePause(),
-    onEvolutionPick: (idx) => handleEvolutionChoice(idx),
-  });
+  const prefs = loadPrefs();
+  const archive = loadArchive();
+  world.setPlayerCharacter(prefs.playerCharId);
 
   let timeScale = 1.0;
   let lastHudSyncMs = 0;
   let lastAutoSaveMs = performance.now();
   let lastSavedDepth = 1;
-  const prefs = loadPrefs();
+  let activeWeaponFilter: 'all' | 'sub' | 'ascended' = 'all';
 
   // ---- DOM References ----
   const startOverlay = document.getElementById('start-overlay')!;
@@ -147,9 +294,11 @@ function bootstrap(): void {
   const lblQuality = document.getElementById('lbl-quality')!;
   const btnAlwaysHitbox = document.getElementById('btn-always-hitbox')!;
   const btnLineArtSprites = document.getElementById('btn-lineart-sprites')!;
-  const btnSpriteBackdrop = document.getElementById('btn-sprite-backdrop')!;
+  const btnAfterimages = document.getElementById('btn-afterimages')!;
+  const btnCutinToggle = document.getElementById('btn-cutin-toggle')!;
   const btnArtToggleSprites = document.getElementById('btn-art-toggle-sprites')!;
-  const btnArtToggleBackdrop = document.getElementById('btn-art-toggle-backdrop')!;
+  const btnArtToggleAfterimage = document.getElementById('btn-art-toggle-afterimage')!;
+  const btnArtToggleCutin = document.getElementById('btn-art-toggle-cutin')!;
   const btnBloomToggle = document.getElementById('btn-bloom-toggle')!;
   const btnFloatText = document.getElementById('btn-float-text')!;
   const rngDragSens = document.getElementById('rng-drag-sens') as HTMLInputElement;
@@ -164,20 +313,108 @@ function bootstrap(): void {
   const statTotalKills = document.getElementById('stat-total-kills')!;
   const milestoneWallEl = document.getElementById('milestone-wall')!;
   const weaponDpsListEl = document.getElementById('weapon-dps-list')!;
-  let activeWeaponFilter: 'all' | 'signature' | 'astral' | 'classic' = 'all';
+  const touhouRecordGridEl = document.getElementById('touhou-record-grid')!;
+  const spellArchiveGridEl = document.getElementById('spell-archive-grid')!;
+  const lblSpellBookCount = document.getElementById('lbl-spell-book-count')!;
+
   const leftWing = document.getElementById('left-wing')!;
   const rightWing = document.getElementById('right-wing')!;
   const weaponListEl = document.getElementById('weapon-list')!;
+  const arcadeLoadoutSummaryEl = document.getElementById('arcade-loadout-summary')!;
   const synergyListEl = document.getElementById('synergy-list')!;
   const bossBanner = document.getElementById('boss-banner')!;
   const bossNameEl = document.getElementById('boss-name')!;
   const bossPhaseEl = document.getElementById('boss-phase')!;
+  const bossSpellBadgeEl = document.getElementById('boss-spell-badge')!;
   const bossHpFill = document.getElementById('boss-hp-fill')!;
   const bossCutinEl = document.getElementById('boss-cutin')!;
+  const bossCutinImgEl = document.getElementById('boss-cutin-img') as HTMLImageElement;
+  const bossCutinTagEl = document.getElementById('boss-cutin-tag')!;
   const bossCutinNameEl = document.getElementById('boss-cutin-name')!;
   const bossCutinSubEl = document.getElementById('boss-cutin-sub')!;
+  const playerCutinEl = document.getElementById('player-cutin')!;
+  const playerCutinTagEl = document.getElementById('player-cutin-tag')!;
+  const playerCutinImgEl = document.getElementById('player-cutin-img') as HTMLImageElement;
+  const playerCutinNameEl = document.getElementById('player-cutin-name')!;
+  const playerCutinSubEl = document.getElementById('player-cutin-sub')!;
+  const startBadgeEl = document.getElementById('start-badge')!;
+  const devModePillEl = document.getElementById('dev-mode-pill')!;
+  const btnStartTouhouExtra = document.getElementById('start-touhou-extra') as HTMLButtonElement;
+  const btnLabLaunchExtra = document.getElementById('btn-lab-launch-extra') as HTMLButtonElement;
+  const btnLabDevToggle = document.getElementById('btn-lab-dev-toggle') as HTMLButtonElement;
+  const lblLabSpell = document.getElementById('lbl-lab-spell')!;
+  const lblSpellBookHint = document.getElementById('lbl-spell-book-hint')!;
+
+  // Touhou HUD & Overlay DOM refs
+  const touhouPanel = document.getElementById('touhou-panel')!;
+  const thDiffBadge = document.getElementById('th-diff-badge')!;
+  const thStageTitle = document.getElementById('th-stage-title')!;
+  const thStageSub = document.getElementById('th-stage-sub')!;
+  const thHiScoreEl = document.getElementById('th-hiscore')!;
+  const thScoreEl = document.getElementById('th-score')!;
+  const thLivesStars = document.getElementById('th-lives-stars')!;
+  const thLifePieces = document.getElementById('th-life-pieces')!;
+  const thBombsStars = document.getElementById('th-bombs-stars')!;
+  const thBombPieces = document.getElementById('th-bomb-pieces')!;
+  const thPowerEl = document.getElementById('th-power')!;
+  const thPowerFill = document.getElementById('th-power-fill')!;
+  const thGrazeEl = document.getElementById('th-graze')!;
+  const thSpellsEl = document.getElementById('th-spells')!;
+  const touhouSpellResultEl = document.getElementById('touhou-spell-result')!;
+  const touhouDialogueEl = document.getElementById('touhou-dialogue')!;
+  const touhouDlgPortraitEl = document.getElementById('touhou-dlg-portrait') as HTMLImageElement;
+  const touhouDlgTagEl = document.getElementById('touhou-dlg-tag')!;
+  const touhouDlgSpeakerEl = document.getElementById('touhou-dlg-speaker')!;
+  const touhouDlgTextEl = document.getElementById('touhou-dlg-text')!;
+  const touhouResultModal = document.getElementById('touhou-result-modal')!;
+  const thResBadge = document.getElementById('th-res-badge')!;
+  const thResTitle = document.getElementById('th-res-title')!;
+  const thResEnding = document.getElementById('th-res-ending')!;
+  const thResStats = document.getElementById('th-res-stats')!;
+  const btnThContinue = document.getElementById('btn-th-continue')!;
+  const btnThNextStage = document.getElementById('btn-th-next-stage')!;
+
+  // Incremental v2 Hit-Warning, Farm & Prestige refs
+  const hitwarnPipsEl = document.getElementById('hitwarn-pips')!;
+  const hitwarnStatusEl = document.getElementById('hitwarn-status')!;
+  const ceasefireBarRow = document.getElementById('ceasefire-bar-row')!;
+  const barCeasefire = document.getElementById('bar-ceasefire')!;
+  const btnFarmDepth = document.getElementById('btn-farm-depth')!;
+  const btnOpenPrestige = document.getElementById('btn-open-prestige')!;
+  const lblPrestigeShards = document.getElementById('lbl-prestige-shards')!;
+  const lblPrestigeHint = document.getElementById('lbl-prestige-hint')!;
+  const lblPrestigeMeta = document.getElementById('lbl-prestige-meta')!;
+  const btnDoPrestige = document.getElementById('btn-do-prestige') as HTMLButtonElement;
+  const prestigeUpgradeListEl = document.getElementById('prestige-upgrade-list')!;
+  const labLockedNotice = document.getElementById('lab-locked-notice')!;
+  const labControlsWrap = document.getElementById('lab-controls-wrap')!;
+  const selLabSpell = document.getElementById('sel-lab-spell') as HTMLSelectElement;
+
   let lastBossCutinKey = '';
   let bossCutinTimer: number | null = null;
+  let playerCutinTimer: number | null = null;
+  let prevOverdriveActive = false;
+  let lastResultModalKey = '';
+
+  // Roster UI DOM refs
+  const hudCharSpriteEl = document.getElementById('hud-char-sprite') as HTMLImageElement;
+  const hudCharNameEl = document.getElementById('hud-char-name')!;
+  const hudCharTierEl = document.getElementById('hud-char-tier')!;
+  const startCharSpriteEl = document.getElementById('start-char-sprite') as HTMLImageElement;
+  const startCharNameEl = document.getElementById('start-char-name')!;
+  const selLabBoss = document.getElementById('sel-lab-boss') as HTMLSelectElement;
+  const rosterGridEl = document.getElementById('roster-grid')!;
+  const rosterDetailEl = document.getElementById('roster-detail')!;
+  const rosterDetailNameEl = document.getElementById('roster-detail-name')!;
+  const rosterDetailBadgesEl = document.getElementById('roster-detail-badges')!;
+  const rosterCombatProfileEl = document.getElementById('roster-combat-profile')!;
+  const rosterDetailPortraitEl = document.getElementById('roster-detail-portrait') as HTMLImageElement;
+  const rosterPreviewQEl = document.getElementById('roster-preview-q')!;
+  const rosterPreviewChibiEl = document.getElementById('roster-preview-chibi')!;
+  const rosterPreviewAdultEl = document.getElementById('roster-preview-adult')!;
+  const btnRosterSetPlayer = document.getElementById('btn-roster-set-player')!;
+  const btnRosterSetBoss = document.getElementById('btn-roster-set-boss')!;
+  const btnRosterPreviewCutin = document.getElementById('btn-roster-preview-cutin')!;
   const spellBanner = document.getElementById('spell-banner')!;
   const evolutionModal = document.getElementById('evolution-modal')!;
   const evoCardsEl = document.getElementById('evo-cards')!;
@@ -197,10 +434,10 @@ function bootstrap(): void {
   const valGrazeCnt = document.getElementById('val-graze-cnt')!;
   const valScale = document.getElementById('val-scale')!;
   const valBeams = document.getElementById('val-beams')!;
-  const barShield = document.getElementById('bar-shield')!;
-  const barHp = document.getElementById('bar-hp')!;
   const barOverdrive = document.getElementById('bar-overdrive')!;
 
+  const ptMetric1Lbl = document.getElementById('pt-metric1-lbl')!;
+  const ptMetric2Lbl = document.getElementById('pt-metric2-lbl')!;
   const ptDepth = document.getElementById('pt-depth')!;
   const ptMs = document.getElementById('pt-ms')!;
   const ptKills = document.getElementById('pt-kills')!;
@@ -217,22 +454,55 @@ function bootstrap(): void {
   const lblHpScale = document.getElementById('lbl-hp-scale')!;
   const sandboxHpRow = document.getElementById('sandbox-hp-row')!;
   const btnPause = document.getElementById('btn-pause')!;
+  const btnThPause = document.getElementById('btn-th-pause')!;
   const btnMute = document.getElementById('btn-mute')!;
+  const btnThMute = document.getElementById('btn-th-mute')!;
   const ptMuteBtn = document.getElementById('pt-mute-btn')!;
   const btnAutoOd = document.getElementById('btn-auto-od')!;
 
-  function toggleMute(): void {
-    const next = !audio.isMuted();
-    audio.setMuted(next);
-    const label = next ? '🔇' : '🔊';
+  const isAnyBlockingOverlayOpen = (): boolean =>
+    !startOverlay.classList.contains('hidden') ||
+    !evolutionModal.classList.contains('hidden') ||
+    !utilityModal.classList.contains('hidden') ||
+    !touhouResultModal.classList.contains('hidden');
+
+  const input = new InputController(canvas, () => renderer.viewport, {
+    onAudioUnlock: () => audio.unlock(),
+    onToggleMute: () => toggleMute(),
+    onTogglePause: () => togglePause(),
+    onEscape: () => {
+      if (!utilityModal.classList.contains('hidden')) {
+        utilityModal.classList.add('hidden');
+        return true;
+      }
+      return false;
+    },
+    onEvolutionPick: (idx) => handleEvolutionChoice(idx),
+    isGameplayBlocked: isAnyBlockingOverlayOpen,
+  });
+
+  function applyMuteUi(muted: boolean): void {
+    audio.setMuted(muted);
+    const label = muted ? '🔇' : '🔊';
     btnMute.textContent = label;
+    btnThMute.textContent = label;
     ptMuteBtn.textContent = label;
+  }
+  applyMuteUi(prefs.muted);
+
+  function toggleMute(): void {
+    prefs.muted = !audio.isMuted();
+    applyMuteUi(prefs.muted);
+    savePrefs(prefs);
   }
 
   function togglePause(): void {
+    if (isAnyBlockingOverlayOpen()) return;
     world.paused = !world.paused;
-    btnPause.textContent = world.paused ? '继续' : '暂停';
-    audio.setState(world.paused, snapshot.majorEncounterActive);
+    const label = world.paused ? '继续' : '暂停';
+    btnPause.textContent = label;
+    btnThPause.textContent = label;
+    audio.setState(world.paused, snapshot.majorEncounterActive, snapshot.tierLevel);
   }
 
   function persistArcadeIfNeeded(reason: string): void {
@@ -241,29 +511,82 @@ function bootstrap(): void {
       lastAutoSaveMs = performance.now();
       lastSavedDepth = world.depth;
       lblSaveStatus.textContent = `已存档 (${reason} · 第${world.depth}层)`;
+      refreshContinueButton();
     }
   }
 
-  function switchMode(mode: 'sandbox' | 'arcade', savedState?: GameSaveState | null): void {
+  function refreshContinueButton(): void {
+    const existing = loadSavedRun();
+    if (existing) {
+      btnStartContinue.textContent = `继续无尽存档（第 ${existing.depth} 层 · Lv.${existing.level}）`;
+      btnStartContinue.classList.remove('hidden');
+    } else {
+      btnStartContinue.classList.add('hidden');
+    }
+  }
+
+  function openTitleHub(): void {
+    persistArcadeIfNeeded('回大厅');
+    input.clearAll();
+    utilityModal.classList.add('hidden');
+    touhouResultModal.classList.add('hidden');
+    evolutionModal.classList.add('hidden');
+    world.paused = false;
+    refreshContinueButton();
+    startOverlay.classList.remove('hidden');
+  }
+
+  function switchMode(
+    mode: GameMode,
+    opts: { savedState?: GameSaveState | null; touhouDifficulty?: TouhouDifficulty } = {},
+  ): void {
+    if (mode === 'sandbox' && !devUnlockActive) {
+      openTitleHub();
+      return;
+    }
+    if (world.mode === 'arcade' && mode !== 'arcade') {
+      persistArcadeIfNeeded('切模式');
+    }
     audio.unlock();
     renderer.clearVfx();
     floatText.clear();
-    if (mode === 'arcade' && savedState) {
-      world.importSaveState(savedState);
+    lastBossCutinKey = '';
+    lastResultModalKey = '';
+    touhouResultModal.classList.add('hidden');
+    touhouDialogueEl.classList.add('hidden');
+    touhouSpellResultEl.classList.add('hidden');
+
+    if (mode === 'arcade' && opts.savedState) {
+      world.importSaveState(opts.savedState);
+      if (opts.savedState.playerCharacterId && opts.savedState.playerCharacterId !== prefs.playerCharId) {
+        applyPlayerSelection(opts.savedState.playerCharacterId, prefs.playerTier, true);
+      }
       lastSavedDepth = world.depth;
+    } else if (mode === 'touhou') {
+      const diff = opts.touhouDifficulty ?? prefs.touhouDifficulty;
+      prefs.touhouDifficulty = diff;
+      savePrefs(prefs);
+      world.setPlayerCharacter(prefs.playerCharId);
+      world.reset('touhou', diff);
     } else {
+      world.setPlayerCharacter(prefs.playerCharId);
       world.reset(mode);
       lastSavedDepth = 1;
     }
+
+    document.body.dataset.mode = mode;
     world.setAutoEvolutionMode(prefs.autoEvolutionMode);
+    world.setBuffStrategy(prefs.buffStrategy);
     world.paused = false;
     btnPause.textContent = '暂停';
+    btnThPause.textContent = '暂停';
     btnModeSandbox.classList.toggle('active', mode === 'sandbox');
     btnModeArcade.classList.toggle('active', mode === 'arcade');
     sandboxLevelRow.classList.toggle('hidden', mode !== 'sandbox');
     sandboxHpRow.classList.toggle('hidden', mode !== 'sandbox');
     arcadePresetRow.classList.toggle('hidden', mode !== 'arcade');
-    // Sync preset active button with restored world state
+    touhouPanel.classList.toggle('hidden', mode !== 'touhou');
+
     document.querySelectorAll<HTMLButtonElement>('.preset-btn').forEach((b) => {
       b.classList.toggle('active', b.dataset.preset === world.autoPlayPreset);
     });
@@ -272,14 +595,140 @@ function bootstrap(): void {
     syncDynamicPanels(world.getHudTelemetry());
   }
 
+  let lastBombCutinTickSeen = -1;
+  let devUnlockActive = loadDevUnlockFlag();
+  let secretBadgeClicks = 0;
+
+  function hasClearedMainTouhou(): boolean {
+    return (['easy', 'normal', 'hard', 'lunatic'] as const).some((d) => archive.touhouRecords[d].cleared);
+  }
+
+  function isExtraUnlocked(): boolean {
+    return devUnlockActive || hasClearedMainTouhou();
+  }
+
+  function populateLabSpellSelect(): void {
+    const unlocked = isExtraUnlocked();
+    const prevVal = selLabSpell.value;
+    selLabSpell.innerHTML = '';
+    for (const sp of ALL_TOUHOU_SPELLS) {
+      const opt = document.createElement('option');
+      opt.value = sp.spellId;
+      opt.textContent = `Stage ${sp.stageNumber} · ${sp.bossDisplayName.split('·')[0]?.trim()} · ${sp.spellName}`;
+      selLabSpell.append(opt);
+    }
+    if (unlocked) {
+      for (const sp of EXTRA_TOUHOU_SPELLS) {
+        const opt = document.createElement('option');
+        opt.value = sp.spellId;
+        const roleTag = sp.isMidbossPhase ? 'EX中Boss' : 'EX终主';
+        opt.textContent = `[${roleTag}] ${sp.bossDisplayName.split('·')[0]?.trim()} · ${sp.spellName}`;
+        selLabSpell.append(opt);
+      }
+    }
+    if (prevVal && Array.from(selLabSpell.options).some((o) => o.value === prevVal)) {
+      selLabSpell.value = prevVal;
+    }
+    lblLabSpell.textContent = unlocked
+      ? `东方符卡单练（18主面 + ${EXTRA_TOUHOU_SPELLS.length}隐藏Extra 全解锁）`
+      : '东方符卡单练（18主面 · 通关6面或开启DEV开关解锁Extra）';
+  }
+
+  function syncDevReleaseUi(): void {
+    const unlocked = isExtraUnlocked();
+    document.body.dataset.releaseLocked = devUnlockActive ? '0' : '1';
+    devModePillEl.textContent = devUnlockActive
+      ? (IS_DEV_BUILD ? 'DEV · 全内容可测' : '🔓 隐藏开关已开')
+      : (IS_DEV_BUILD ? '发布版预览 · 锁定' : '发布版');
+    devModePillEl.style.opacity = (!IS_DEV_BUILD && !devUnlockActive) ? '0.45' : '1';
+    btnStartTouhouExtra.textContent = unlocked
+      ? '★ Extra 7面 · 降智龙 & 糖包'
+      : '🔒 Extra 7面（通关任意难度解锁）';
+    btnStartTouhouExtra.disabled = !unlocked;
+    btnStartTouhouExtra.style.opacity = unlocked ? '1' : '0.52';
+    btnLabLaunchExtra.textContent = unlocked ? '★ 直通 Extra 7 面' : '🔒 需通关或开DEV';
+    btnLabLaunchExtra.disabled = !unlocked;
+    btnLabDevToggle.textContent = devUnlockActive ? 'DEV 全解锁: 开' : '发布版锁定: 开';
+    btnLabDevToggle.classList.toggle('active', devUnlockActive);
+    btnLabDevToggle.classList.toggle('hidden', !IS_DEV_BUILD && !devUnlockActive);
+    lblSpellBookHint.textContent = devUnlockActive ? ' · 点击可直达实验室单练' : ' · 无伤收符收集图鉴';
+    populateLabSpellSelect();
+
+    // Strict runtime isolation when switching to Release-locked state!
+    if (!devUnlockActive) {
+      if (!document.getElementById('utab-lab')!.classList.contains('hidden')) {
+        openUtilityTab('stats');
+      }
+      if (world.mode === 'sandbox') {
+        world.reset('arcade');
+        world.paused = true;
+        document.body.dataset.mode = 'arcade';
+        startOverlay.classList.remove('hidden');
+        updateHud(world.getHudTelemetry());
+      }
+    }
+  }
+
+  function launchTouhouExtra(): void {
+    if (!isExtraUnlocked()) return;
+    audio.unlock();
+    if (world.mode === 'arcade') persistArcadeIfNeeded('进入Extra');
+    startOverlay.classList.add('hidden');
+    utilityModal.classList.add('hidden');
+    touhouResultModal.classList.add('hidden');
+    renderer.clearVfx();
+    floatText.clear();
+    document.body.dataset.mode = 'touhou';
+    world.startTouhouExtraStage(prefs.touhouDifficulty);
+    lastBossCutinKey = '';
+    lastResultModalKey = '';
+    lastBombCutinTickSeen = -1;
+    btnModeSandbox.classList.remove('active');
+    btnModeArcade.classList.remove('active');
+    sandboxLevelRow.classList.add('hidden');
+    sandboxHpRow.classList.add('hidden');
+    arcadePresetRow.classList.add('hidden');
+    touhouPanel.classList.remove('hidden');
+    updateHud(world.getHudTelemetry());
+  }
+
+  function launchSpellPractice(spellId: string): void {
+    if (!devUnlockActive) return;
+    audio.unlock();
+    if (world.mode === 'arcade') persistArcadeIfNeeded('单练');
+    startOverlay.classList.add('hidden');
+    utilityModal.classList.add('hidden');
+    touhouResultModal.classList.add('hidden');
+    renderer.clearVfx();
+    floatText.clear();
+    document.body.dataset.mode = 'sandbox';
+    world.startSpellPractice(spellId, prefs.touhouDifficulty);
+    lastBossCutinKey = '';
+    document.querySelectorAll<HTMLButtonElement>('.labsim-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.labsim === 'touhou');
+    });
+    updateHud(world.getHudTelemetry());
+  }
+
   let renderedEvoOfferKey = '';
   function handleEvolutionChoice(idx: number): boolean {
+    if (world.pendingAscendedChoices) {
+      const ok = world.chooseAscendedReward(idx);
+      if (ok) {
+        renderedEvoOfferKey = '';
+        evolutionModal.classList.add('hidden');
+        audio.setState(false, snapshot.majorEncounterActive, snapshot.tierLevel);
+        persistArcadeIfNeeded('进阶大招');
+        syncDynamicPanels(world.getHudTelemetry());
+      }
+      return ok;
+    }
     if (!world.evolution.pendingChoices) return false;
     const ok = world.chooseEvolution(idx);
     if (ok) {
       renderedEvoOfferKey = '';
       evolutionModal.classList.add('hidden');
-      audio.setState(false, snapshot.majorEncounterActive);
+      audio.setState(false, snapshot.majorEncounterActive, snapshot.tierLevel);
       persistArcadeIfNeeded('进化');
       syncDynamicPanels(world.getHudTelemetry());
     }
@@ -287,7 +736,8 @@ function bootstrap(): void {
   }
 
   function renderEvolutionModal(tel: HudTelemetry): void {
-    const choices = tel.pendingEvolutionChoices;
+    const isAscendedCeremony = !!(tel.pendingAscendedChoices && tel.pendingAscendedChoices.length > 0);
+    const choices = isAscendedCeremony ? tel.pendingAscendedChoices : tel.pendingEvolutionChoices;
     if (!choices || choices.length === 0) {
       if (!evolutionModal.classList.contains('hidden')) {
         evolutionModal.classList.add('hidden');
@@ -295,12 +745,19 @@ function bootstrap(): void {
       }
       return;
     }
-    const key = choices.map((c) => c.choiceId).join('|');
+    const key = (isAscendedCeremony ? 'ASC:' : 'EVO:') + choices.map((c) => c.choiceId).join('|');
     if (key === renderedEvoOfferKey) return;
     renderedEvoOfferKey = key;
 
+    const modalTitle = evolutionModal.querySelector('h2');
+    if (modalTitle) {
+      modalTitle.textContent = isAscendedCeremony
+        ? `★ 大 Boss 突破仪式 · 免费挑选进阶重装 (${tel.ascendedWeaponsEquipped + 1}/${tel.ascendedWeaponCap})`
+        : '✦ 重要武装晋升 · 三选一';
+    }
+
     input.clearAll();
-    audio.setState(true, snapshot.majorEncounterActive);
+    audio.setState(true, snapshot.majorEncounterActive, snapshot.tierLevel);
     evoCardsEl.innerHTML = '';
     choices.forEach((c, idx) => {
       const card = document.createElement('button');
@@ -325,8 +782,8 @@ function bootstrap(): void {
   }
 
   function applyPreset(preset: 'all' | 'prism_tesla' | 'astral'): void {
+    if (world.mode !== 'sandbox') return;
     audio.unlock();
-    if (world.mode !== 'sandbox') switchMode('sandbox');
     if (preset === 'all') {
       world.enableAllWeapons(true);
     } else if (preset === 'prism_tesla') {
@@ -343,10 +800,14 @@ function bootstrap(): void {
     syncDynamicPanels(world.getHudTelemetry());
   }
 
-  // ---- Build Weapon & Synergy DOM ONCE (NEVER destroy/recreate DOM during gameplay — 100% reliable clicks!) ----
+  // ---- Build Weapon & Synergy DOM ONCE ----
   interface WeaponCardRefs {
     readonly item: HTMLDivElement;
     readonly lvEl: HTMLSpanElement;
+    readonly lockEl: HTMLDivElement;
+    readonly slotTagEl: HTMLSpanElement;
+    readonly upRow: HTMLDivElement;
+    readonly upBtn: HTMLButtonElement;
     readonly branchRow: HTMLDivElement | null;
     readonly branchBtns: HTMLButtonElement[];
   }
@@ -368,13 +829,16 @@ function bootstrap(): void {
       item.className = 'weapon-item';
       item.style.setProperty('--w-col', col);
 
-      // Entire top bar is one button so clicking name, dot, OR level badge ALWAYS toggles cleanly!
       const topBtn = document.createElement('button');
       topBtn.type = 'button';
       topBtn.className = 'weapon-top weapon-toggle';
       const leftSpan = document.createElement('span');
       leftSpan.className = 'weapon-name-wrap';
+      const slotTagEl = document.createElement('span');
+      slotTagEl.className = `weapon-slot-tag ${w.slotClass}`;
+      slotTagEl.textContent = w.slotClass === 'ascended' ? '进阶' : '副武';
       leftSpan.innerHTML = `<span class="weapon-dot"></span><span>${w.name}</span>`;
+      leftSpan.append(slotTagEl);
       const lvEl = document.createElement('span');
       lvEl.className = 'weapon-lv';
       topBtn.append(leftSpan, lvEl);
@@ -388,6 +852,27 @@ function bootstrap(): void {
         syncDynamicPanels(world.getHudTelemetry());
       });
       item.append(topBtn);
+
+      const lockEl = document.createElement('div');
+      lockEl.className = 'weapon-lock-note hidden';
+      item.append(lockEl);
+
+      const upRow = document.createElement('div');
+      upRow.className = 'weapon-action-row hidden';
+      const upBtn = document.createElement('button');
+      upBtn.type = 'button';
+      upBtn.className = 'manual-up-btn';
+      upBtn.textContent = '+1';
+      upBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        upBtn.blur();
+        audio.unlock();
+        if (world.manualUpgradeWeapon(w.id, 1) > 0) {
+          syncDynamicPanels(world.getHudTelemetry());
+        }
+      });
+      upRow.append(upBtn);
+      item.append(upRow);
 
       let branchRow: HTMLDivElement | null = null;
       const branchBtns: HTMLButtonElement[] = [];
@@ -405,8 +890,6 @@ function bootstrap(): void {
             bBtn.blur();
             audio.unlock();
             input.clearAll();
-            // In Sandbox: multi-toggle branch ON/OFF so all branches can stack simultaneously!
-            // In Arcade: branches are unlocked permanently via Evolution 3-choice (no overwrite!)
             if (world.mode === 'sandbox') {
               world.unlockWeaponBranch(w.id, bIdx, true);
               syncDynamicPanels(world.getHudTelemetry());
@@ -419,7 +902,7 @@ function bootstrap(): void {
       }
 
       weaponListEl.append(item);
-      weaponRefs.push({ item, lvEl, branchRow, branchBtns });
+      weaponRefs.push({ item, lvEl, lockEl, slotTagEl, upRow, upBtn, branchRow, branchBtns });
     }
 
     synergyListEl.innerHTML = '';
@@ -443,22 +926,92 @@ function bootstrap(): void {
       synergyRefs.push({ item, titleEl });
     }
 
+    syncDevReleaseUi();
     syncDynamicPanels(tel);
   }
 
+  let lastLoadoutSummaryHtml = '';
+
+  arcadeLoadoutSummaryEl.addEventListener('click', (e) => {
+    const target = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-sig-up]');
+    if (!target) return;
+    e.stopPropagation();
+    target.blur();
+    audio.unlock();
+    const times = Number(target.dataset.sigUp) || 1;
+    if (world.manualUpgradeSignature(times) > 0) {
+      syncDynamicPanels(world.getHudTelemetry());
+    }
+  });
+
   function syncDynamicPanels(tel: HudTelemetry): void {
+    if (tel.mode === 'arcade') {
+      const sig = tel.characterSignature;
+      const sigCol = cssColor(sig.colorHex);
+      const overflowNote = sig.overflowDmgMul > 1.02 ? ` · 溢出转伤 ×${sig.overflowDmgMul.toFixed(2)}` : '';
+      const nextBossHint = tel.nextAscendedBossDepth > 0 ? `过${tel.nextAscendedBossDepth}层Boss+1` : '已全满';
+      const upCls = sig.canAffordUpgrade ? 'manual-up-btn affordable' : 'manual-up-btn';
+      const summaryHtml = `
+        <div class="sig-weapon-card" style="--sig-col:${sigCol}">
+          <div class="sig-weapon-head">
+            <span>★ ${sig.weaponName} · Lv.${sig.level}</span>
+            <span class="sig-weapon-badge">${sig.passiveTag}</span>
+          </div>
+          <div class="sig-weapon-meta">
+            <span>专属主武 (${sig.displayName.split(' ')[0]})</span>
+            <span>节拍 ${sig.effectiveCdSec.toFixed(2)}s${overflowNote}</span>
+          </div>
+          <div class="sig-weapon-actions">
+            <button type="button" data-sig-up="1" class="${upCls}" ${sig.canAffordUpgrade ? '' : 'disabled'}>+1 (${sig.upgradeCostText}GP)</button>
+            <button type="button" data-sig-up="5" class="${upCls}" ${sig.canAffordUpgrade ? '' : 'disabled'}>+5</button>
+          </div>
+        </div>
+        <div class="slot-quota-row">
+          <div class="slot-quota-pill"><span>副武器槽</span><strong>${tel.subWeaponsEquipped}/${tel.subWeaponCap} (上限3)</strong></div>
+          <div class="slot-quota-pill ascended"><span>进阶槽(${nextBossHint})</span><strong>${tel.ascendedWeaponsEquipped}/${tel.ascendedWeaponCap}</strong></div>
+        </div>
+      `;
+      if (summaryHtml !== lastLoadoutSummaryHtml) {
+        lastLoadoutSummaryHtml = summaryHtml;
+        arcadeLoadoutSummaryEl.innerHTML = summaryHtml;
+      }
+    }
+
     for (let i = 0; i < tel.weapons.length; i++) {
       const w = tel.weapons[i]!;
       const ref = weaponRefs[i];
       if (!ref) continue;
-      const wCat = catalog.weapons[i]!.category;
-      const visible = activeWeaponFilter === 'all' || wCat === activeWeaponFilter;
+      const visible = activeWeaponFilter === 'all' || w.slotClass === activeWeaponFilter;
       ref.item.classList.toggle('hidden', !visible);
       ref.item.classList.toggle('active', w.owned && w.enabled);
+      const isLocked = tel.mode === 'arcade' && !!w.lockedReason && !(w.owned && w.enabled);
+      ref.item.classList.toggle('locked', isLocked);
+
+      const slotTagText = w.slotClass === 'ascended'
+        ? (tel.mode === 'arcade' ? `进阶 ${w.effectiveCdSec.toFixed(1)}s` : '进阶')
+        : '副武';
+      if (ref.slotTagEl.textContent !== slotTagText) ref.slotTagEl.textContent = slotTagText;
+
       const statusText = w.owned
-        ? (w.enabled ? `Lv.${w.level}` : '已停用')
-        : (w.isTarget ? `攒钱中 (${w.unlockCost}GP)` : `解锁 ${w.unlockCost}GP`);
+        ? (w.enabled ? `Lv.${w.level}` : '已停用 (点击装备)')
+        : isLocked
+          ? '🔒 未解锁'
+          : (w.isTarget ? `攒钱中 (${w.unlockCost}GP)` : `解锁 ${w.unlockCost}GP`);
       if (ref.lvEl.textContent !== statusText) ref.lvEl.textContent = statusText;
+
+      ref.lockEl.classList.toggle('hidden', !isLocked);
+      if (isLocked && ref.lockEl.textContent !== `🔒 ${w.lockedReason}`) {
+        ref.lockEl.textContent = `🔒 ${w.lockedReason}`;
+      }
+
+      const showManualUp = tel.mode === 'arcade' && !isLocked && (w.owned || w.canAffordUpgrade);
+      ref.upRow.classList.toggle('hidden', !showManualUp);
+      if (showManualUp) {
+        const nextLabel = w.owned ? `+1 (${w.upgradeCostText}GP)` : `立即解锁 (${w.upgradeCostText}GP)`;
+        if (ref.upBtn.textContent !== nextLabel) ref.upBtn.textContent = nextLabel;
+        ref.upBtn.disabled = !w.canAffordUpgrade;
+        ref.upBtn.classList.toggle('affordable', w.canAffordUpgrade);
+      }
 
       if (ref.branchRow) {
         const showBranches = tel.mode === 'sandbox' || w.owned;
@@ -484,49 +1037,382 @@ function bootstrap(): void {
     }
   }
 
+  function renderPrestigeTab(tel: HudTelemetry): void {
+    const p = tel.prestige;
+    lblPrestigeShards.textContent = String(p.shards);
+    lblPrestigeMeta.textContent = `累计重构 ${p.rebirthCount} 次 · 历史总结晶 ${p.totalShardsEarned}`;
+    if (p.canRebirth) {
+      lblPrestigeHint.textContent = `当前第 ${tel.depth} 层，重构可获得 +${p.pendingShards} 棱镜结晶`;
+      btnDoPrestige.disabled = false;
+      btnDoPrestige.textContent = `✨ 立即重构 (+${p.pendingShards} 结晶)`;
+    } else {
+      lblPrestigeHint.textContent = tel.mode === 'arcade'
+        ? `推进至 50 层以上解锁重构（当前 ${tel.depth}/50 层）`
+        : '请在【增量推进】模式中推进至 50 层以上触发重构';
+      btnDoPrestige.disabled = true;
+      btnDoPrestige.textContent = '✨ 未达 50 层';
+    }
+
+    prestigeUpgradeListEl.innerHTML = '';
+    for (const def of PRESTIGE_UPGRADE_DEFS) {
+      const lv = p.upgrades[def.key] ?? 0;
+      const maxed = lv >= def.maxLevel;
+      const cost = getPrestigeUpgradeCost(def, lv);
+      const canBuy = !maxed && p.shards >= cost;
+      const card = document.createElement('div');
+      card.className = 'prestige-card';
+      card.innerHTML = `
+        <div class="prestige-card-head">
+          <span style="color:${cssColor(def.colorHex)}">${def.name}</span>
+          <span>Lv.${lv}/${def.maxLevel}</span>
+        </div>
+        <p>${def.description}</p>
+      `;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `mini-btn ${canBuy ? 'gold' : ''}`;
+      btn.disabled = !canBuy;
+      btn.textContent = maxed ? '✓ 已满级' : `升级 (${cost} 结晶)`;
+      btn.addEventListener('click', () => {
+        audio.unlock();
+        if (world.buyPrestigeUpgrade(def.key)) {
+          persistArcadeIfNeeded('重构升级');
+          renderPrestigeTab(world.getHudTelemetry());
+        }
+      });
+      card.append(btn);
+      prestigeUpgradeListEl.append(card);
+    }
+  }
+
+  let lastSpellArchiveRenderKey = '';
+
+  spellArchiveGridEl.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-practice-spell]');
+    if (!btn || !btn.dataset.practiceSpell) return;
+    e.stopPropagation();
+    launchSpellPractice(btn.dataset.practiceSpell);
+  });
+
+  function renderArchiveTab(tel: HudTelemetry): void {
+    statMaxDepth.textContent = String(tel.career.maxDepthReached);
+    statMaxGraze.textContent = String(tel.career.maxGrazeCount);
+    statTotalKills.textContent = String(tel.career.totalKillsAllTime);
+
+    const highestMs = Math.max(200, Math.ceil(tel.career.maxDepthReached / 50) * 50);
+    const badgeTiers: number[] = [];
+    for (let m = 50; m <= Math.min(400, highestMs); m += 50) badgeTiers.push(m);
+    milestoneWallEl.innerHTML = badgeTiers
+      .map((m) => {
+        const ok = tel.career.milestonesCleared.includes(m) || tel.career.maxDepthReached > m;
+        return `<span class="ms-badge ${ok ? 'cleared' : ''}">${ok ? '✦ ' : ''}${m}层里程碑</span>`;
+      })
+      .join('');
+
+    // Touhou 4-Difficulty records & 1CC badges
+    touhouRecordGridEl.innerHTML = (['easy', 'normal', 'hard', 'lunatic'] as const)
+      .map((d) => {
+        const rec = archive.touhouRecords[d];
+        const cfg = TOUHOU_DIFFICULTIES[d];
+        const badge = rec.oneCC ? '★ 1CC' : rec.cleared ? '✓ 通关' : '未通关';
+        return `
+          <div class="th-rec-card ${rec.oneCC ? 'cleared' : ''}">
+            <strong>${cfg.label}</strong>
+            <span class="gold">${rec.hiScore.toLocaleString()}</span>
+            <span class="${rec.oneCC ? 'gold' : 'muted'}">${badge}</span>
+          </div>
+        `;
+      })
+      .join('');
+
+    // 18 Main + 8 Extra Spell Card Collection + One-Click Lab Practice!
+    // Only rebuild DOM when spells/lock state actually changes so 100ms HUD ticks never destroy buttons mid-click!
+    const unlocked = isExtraUnlocked();
+    const visibleSpells = unlocked ? ALL_TOUHOU_SPELLS_WITH_EXTRA : ALL_TOUHOU_SPELLS;
+    const seenSet = new Set(archive.spellsSeen);
+    const capSet = new Set(archive.spellsCaptured);
+    lblSpellBookCount.textContent = `${capSet.size}/${visibleSpells.length}`;
+    const spellRenderKey = `${devUnlockActive ? 1 : 0}|${unlocked ? 1 : 0}|${archive.spellsSeen.join(',')}|${archive.spellsCaptured.join(',')}`;
+    if (spellRenderKey !== lastSpellArchiveRenderKey) {
+      lastSpellArchiveRenderKey = spellRenderKey;
+      spellArchiveGridEl.innerHTML = '';
+      for (const sp of visibleSpells) {
+        const captured = capSet.has(sp.spellId);
+        const seen = captured || seenSet.has(sp.spellId);
+        const row = document.createElement('div');
+        row.className = `spell-card-item ${captured ? 'captured' : ''}`;
+        const stageTag = sp.isExtra ? (sp.isMidbossPhase ? 'EX 中Boss' : 'EX 隐藏关底') : `Stage ${sp.stageNumber}`;
+        row.innerHTML = `
+          <div class="spell-card-info">
+            <strong>${captured ? '★ ' : seen ? '◇ ' : ''}${sp.spellName}</strong>
+            <span>${stageTag} · ${sp.bossDisplayName} · ${captured ? '已无伤收取' : seen ? '已遭遇' : '待挑战'}</span>
+          </div>
+        `;
+        if (devUnlockActive) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'mini-btn cyan-outline spell-practice-btn';
+          btn.dataset.practiceSpell = sp.spellId;
+          btn.textContent = '🎯 单练';
+          row.append(btn);
+        }
+        spellArchiveGridEl.append(row);
+      }
+    }
+
+    weaponDpsListEl.innerHTML = tel.weaponStats
+      .map((ws) => {
+        const pct = Math.round(ws.shareFrac * 1000) / 10;
+        return `
+          <div class="dps-row" style="--w-col:${cssColor(ws.colorHex)}">
+            <span class="dps-name" style="color:${cssColor(ws.colorHex)}">${ws.shortName}</span>
+            <div class="dps-bar-track"><div class="dps-bar-fill" style="width:${Math.max(1, pct)}%"></div></div>
+            <span class="dps-val">${pct.toFixed(1)}% · ${ws.damageText}</span>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  function syncTouhouArchive(tel: HudTelemetry): void {
+    const th = tel.touhou;
+    if (!th || tel.mode !== 'touhou') return;
+    let dirty = false;
+    const events = world.drainTouhouArchiveEvents();
+    for (const s of events.seen) {
+      if (!archive.spellsSeen.includes(s)) {
+        archive.spellsSeen.push(s);
+        dirty = true;
+      }
+    }
+    for (const s of events.captured) {
+      if (!archive.spellsCaptured.includes(s)) {
+        archive.spellsCaptured.push(s);
+        dirty = true;
+      }
+    }
+    const rec = archive.touhouRecords[th.difficulty];
+    if (th.score > rec.hiScore) {
+      rec.hiScore = th.score;
+      dirty = true;
+    }
+    if (th.stagePhase === 'victory') {
+      if (!rec.cleared) { rec.cleared = true; dirty = true; syncDevReleaseUi(); }
+      if (!th.continued && !rec.oneCC) { rec.oneCC = true; dirty = true; }
+    }
+    if (dirty) saveArchive(archive);
+  }
+
   function updateHud(tel: HudTelemetry): void {
+    syncTouhouArchive(tel);
+
+    // 1. Update Incremental / Lab Right Panel
     valDepth.textContent = String(tel.depth);
-    valMilestone.textContent = `里程碑 ${tel.nextMilestone} 层`;
+    valMilestone.textContent = tel.farmCurrentDepth ? `驻留刷层中 (${tel.nextMilestone}层门)` : `目标 ${tel.nextMilestone} 层`;
     valDps.textContent = tel.dpsText;
     valGp.textContent = `GP ${tel.gpText}`;
     valGraze.textContent = `×${tel.grazeMult.toFixed(2)}`;
     valGrazeCnt.textContent = `${tel.grazeCount} 次${tel.focusActive ? ' · 精准中' : ''}`;
     valScale.textContent = `${tel.playerBulletCount} 弹`;
-    valBeams.textContent = `光束/雷 ${tel.beamCount} · 敌 ${tel.enemyCount}`;
-
-    barShield.style.width = `${Math.round(tel.shieldFrac * 100)}%`;
-    barHp.style.width = `${Math.round(tel.hpFrac * 100)}%`;
+    valBeams.textContent = `光束 ${tel.beamCount} · 球 ${tel.pickupCount}`;
     barOverdrive.style.width = `${Math.round(tel.overdriveFrac * 100)}%`;
 
-    ptDepth.textContent = String(tel.depth);
-    ptMs.textContent = `/${tel.nextMilestone}`;
-    ptKills.textContent = String(tel.kills);
-    ptGraze.textContent = `×${tel.grazeMult.toFixed(2)}`;
+    // Hit Warning Pips (replaces HP/Shield bars!)
+    const inCease = tel.ceasefireTicks > 0;
+    const pipsHtml = Array.from({ length: tel.hitWarnMax }, (_, i) => {
+      const cls = inCease ? 'hitwarn-pip ceasefire' : (i < tel.hitWarnCount ? 'hitwarn-pip hit' : 'hitwarn-pip');
+      return `<span class="${cls}"></span>`;
+    }).join('');
+    if (hitwarnPipsEl.innerHTML !== pipsHtml) hitwarnPipsEl.innerHTML = pipsHtml;
+    const warnStatus = inCease
+      ? `⚡ 停火 ${(tel.ceasefireTicks / 60).toFixed(1)}s`
+      : tel.hitWarnCount > 0
+        ? `${tel.hitWarnCount}/${tel.hitWarnMax} (-${Math.round(tel.debuffDamagePenaltyFrac * 100)}%攻)`
+        : `0/${tel.hitWarnMax} · 满火力`;
+    if (hitwarnStatusEl.textContent !== warnStatus) hitwarnStatusEl.textContent = warnStatus;
+    ceasefireBarRow.classList.toggle('hidden', !inCease);
+    if (inCease) {
+      barCeasefire.style.width = `${Math.round((tel.ceasefireTicks / Math.max(1, tel.ceasefireTotalTicks)) * 100)}%`;
+    }
 
+    btnFarmDepth.textContent = tel.farmCurrentDepth ? '推进: 驻留刷层' : '推进: 自动破层';
+    btnFarmDepth.classList.toggle('active', tel.farmCurrentDepth);
+    btnOpenPrestige.textContent = tel.prestige.canRebirth
+      ? `✨ 重构 (+${tel.prestige.pendingShards}晶)`
+      : `✨ 棱镜重构 (${tel.prestige.shards}晶)`;
+    btnOpenPrestige.classList.toggle('active', tel.prestige.canRebirth);
+
+    // 2. Portrait Top Bar adapts per mode
+    const th = tel.touhou;
+    if (th && tel.mode === 'touhou') {
+      ptMetric1Lbl.textContent = `S${th.stageNumber}`;
+      ptDepth.textContent = `★${th.spareLives}`;
+      ptMs.textContent = ` ✦${th.bombs}`;
+      ptMetric2Lbl.textContent = 'P';
+      ptKills.textContent = th.power.toFixed(2);
+      ptGraze.textContent = String(tel.grazeCount);
+    } else {
+      ptMetric1Lbl.textContent = '层';
+      ptDepth.textContent = String(tel.depth);
+      ptMs.textContent = `/${tel.nextMilestone}`;
+      ptMetric2Lbl.textContent = '受击';
+      ptKills.textContent = inCease ? '停火' : `${tel.hitWarnCount}/${tel.hitWarnMax}`;
+      ptGraze.textContent = `×${tel.grazeMult.toFixed(2)}`;
+    }
+
+    // 3. Touhou Arcade Panel & Overlays
+    if (th) {
+      const rec = archive.touhouRecords[th.difficulty];
+      thDiffBadge.textContent = `东方 · ${th.difficultyLabel}`;
+      thStageTitle.textContent = th.practiceSpellId ? `单卡练习 · Stage ${th.stageNumber}` : th.stageTitle;
+      thStageSub.textContent = th.stageSubtitle;
+      thHiScoreEl.textContent = formatScore9(Math.max(rec.hiScore, th.score));
+      thScoreEl.textContent = formatScore9(th.score);
+      thLivesStars.textContent = '★'.repeat(Math.max(0, th.spareLives)) || '— (最后一条命!)';
+      thLifePieces.textContent = `${'●'.repeat(th.lifePieces)}${'○'.repeat(3 - th.lifePieces)} ${th.lifePieces}/3`;
+      thBombsStars.textContent = '✦'.repeat(Math.max(0, th.bombs)) || '—';
+      thBombPieces.textContent = `${'●'.repeat(th.bombPieces)}${'○'.repeat(3 - th.bombPieces)} ${th.bombPieces}/3`;
+      thPowerEl.textContent = `${th.power.toFixed(2)} / 4.00`;
+      thPowerFill.style.width = `${Math.round(((th.power - 1) / 3) * 100)}%`;
+      thGrazeEl.textContent = String(tel.grazeCount);
+      thSpellsEl.textContent = `${th.spellsCapturedRun}/${th.spellsSeenRun}`;
+
+      // Spell Card Result Toast
+      if (th.lastSpellResultText) {
+        touhouSpellResultEl.classList.remove('hidden');
+        touhouSpellResultEl.classList.toggle('failed', !th.lastSpellResultSuccess);
+        touhouSpellResultEl.textContent = th.lastSpellResultText;
+      } else {
+        touhouSpellResultEl.classList.add('hidden');
+      }
+
+      // Pre-Boss 2-Line Dialogue Box (tier-matched overflowing standing portrait!)
+      if (th.stagePhase === 'dialogue' && th.dialogueSpeaker) {
+        touhouDialogueEl.classList.remove('hidden');
+        const isBossSpeaking = th.dialogueSpeaker === 'boss';
+        touhouDialogueEl.classList.toggle('speaker-player', !isBossSpeaking);
+        const speakerChar = isBossSpeaking
+          ? (rosterManifest ? findRosterCharacter(rosterManifest, th.bossCharacterId) : null)
+          : getActivePlayerChar();
+        const speakerTier: PixelRosterTier = isBossSpeaking ? th.bossTier : prefs.playerTier;
+        const rimHex = speakerChar ? cssColor(speakerChar.magicCircleRimHex) : (isBossSpeaking ? '#facc15' : '#4ec0ff');
+        const coreHex = speakerChar ? cssColor(speakerChar.magicCircleCoreHex) : '#f8fafc';
+        touhouDialogueEl.style.setProperty('--dlg-rim', rimHex);
+        touhouDialogueEl.style.setProperty('--dlg-core', coreHex);
+        if (speakerChar) {
+          const portUrl = resolveCharacterPortraitUrl(speakerChar, speakerTier);
+          if (portUrl && touhouDlgPortraitEl.getAttribute('src') !== portUrl) {
+            touhouDlgPortraitEl.src = portUrl;
+          }
+          touhouDlgPortraitEl.alt = speakerChar.name;
+        }
+        const dlgProgress = th.dialogueTotalLines > 1 ? ` (${th.dialogueLineIndex + 1}/${th.dialogueTotalLines})` : '';
+        touhouDlgTagEl.textContent = isBossSpeaking
+          ? (th.isExtra
+              ? `✦ EXTRA BOSS · ${TIER_LABELS[speakerTier]}${dlgProgress}`
+              : `✦ STAGE ${th.stageNumber} BOSS · ${TIER_LABELS[speakerTier]}${dlgProgress}`)
+          : `✦ 自机对话 · ${TIER_LABELS[speakerTier]}${dlgProgress}`;
+        touhouDlgSpeakerEl.textContent = isBossSpeaking
+          ? th.bossDisplayName
+          : (speakerChar?.name ?? '自机');
+        touhouDlgTextEl.textContent = th.dialogueText;
+      } else {
+        touhouDialogueEl.classList.add('hidden');
+      }
+
+      // Stage Clear / Game Over / 1CC Victory Scorecard Modal
+      if (th.lastBombCutinTick > 0 && th.lastBombCutinTick !== lastBombCutinTickSeen) {
+        lastBombCutinTickSeen = th.lastBombCutinTick;
+        showPlayerOverdriveCutin('✦ 灵击宣言 · SPELL BOMB', th.lastBombCutinName, th.lastBombCutinColor);
+      }
+
+      const showRes = tel.mode === 'touhou' && (th.stagePhase === 'game_over' || th.stagePhase === 'victory');
+      if (showRes) {
+        const resKey = `${th.stagePhase}:${th.stageNumber}:${th.score}:${th.continueCount}`;
+        if (resKey !== lastResultModalKey) {
+          lastResultModalKey = resKey;
+          input.clearAll();
+          if (th.stagePhase === 'victory') {
+            thResBadge.textContent = th.endingBadge || (th.continued ? 'ALL CLEAR' : '★ ALL CLEAR · 1CC ★');
+            thResTitle.textContent = th.endingTitle || (th.continued ? '6 面全破关！（续关通关）' : '恭喜一币通关（1CC）！');
+            if (th.endingLines && th.endingLines.length > 0) {
+              thResEnding.innerHTML = th.endingLines.map((line) => `<p>${line}</p>`).join('');
+              thResEnding.classList.remove('hidden');
+            } else {
+              thResEnding.classList.add('hidden');
+            }
+            btnThContinue.classList.add('hidden');
+          } else {
+            thResBadge.textContent = th.isExtra ? 'GAME OVER · EXTRA 7面' : `GAME OVER · Stage ${th.stageNumber}`;
+            thResTitle.textContent = '残机耗尽！要续关再战吗？';
+            thResEnding.classList.add('hidden');
+            btnThContinue.classList.remove('hidden');
+          }
+          btnThNextStage.classList.add('hidden');
+          thResStats.innerHTML = `
+            <div>难度：<strong>${th.difficultyLabel}</strong></div>
+            <div>最终得分：<strong class="gold">${th.score.toLocaleString()}</strong></div>
+            <div>符卡收取：<strong class="cyan">${th.spellsCapturedRun} / ${th.spellsSeenRun}</strong></div>
+            <div>总擦弹：<strong class="pink">${tel.grazeCount}</strong></div>
+            <div>续关次数：<strong>${th.continueCount}</strong></div>
+            <div>剩余残机/雷：<strong>★${th.spareLives} / ✦${th.bombs}</strong></div>
+          `;
+          touhouResultModal.classList.remove('hidden');
+        }
+      } else if (!touhouResultModal.classList.contains('hidden')) {
+        touhouResultModal.classList.add('hidden');
+        lastResultModalKey = '';
+      }
+    } else {
+      touhouSpellResultEl.classList.add('hidden');
+      touhouDialogueEl.classList.add('hidden');
+    }
+
+    // 4. Boss Banner + Q-tier Forced Touhou Boss Appearance + Cut-In
     if (tel.bossActive) {
+      let bossChar: PixelRosterCharacter | null = null;
+      let forceTier: PixelRosterTier | undefined;
+      if (th && rosterManifest) {
+        bossChar = findRosterCharacter(rosterManifest, th.bossCharacterId);
+        forceTier = th.bossTier; // Confirmed Q-tier for all 6 Touhou Stage Bosses!
+      } else {
+        bossChar = getActiveBossChar(tel.bossName, tel.depth);
+        if (tel.bossName.includes('糖包') || tel.bossName.includes('降智龙')) {
+          forceTier = 'q';
+        }
+      }
+      if (bossChar) {
+        applyBossAppearance(bossChar, false, forceTier);
+      }
+      const bossPrefix = tel.bossName.split('·')[0]?.trim() || tel.bossName;
+      const bossDisplayName = th ? th.bossDisplayName : (bossChar ? `${bossPrefix} · ${bossChar.name}` : tel.bossName);
+
       bossBanner.classList.remove('hidden');
       bossBanner.classList.toggle('is-invuln', tel.bossInvulnerable);
-      bossNameEl.textContent = tel.bossName;
+      bossNameEl.textContent = bossDisplayName;
       bossPhaseEl.textContent = tel.bossPhaseLabel;
       bossHpFill.style.width = `${Math.round(tel.bossHpFrac * 100)}%`;
 
-      // Trigger Boss holographic transparent line-art cut-in portrait on encounter start & phase shifts!
-      const cutinKey = `${tel.bossName}#${tel.bossPhaseIndex}`;
+      if (th && th.isSpellCard) {
+        bossSpellBadgeEl.classList.remove('hidden');
+        bossSpellBadgeEl.classList.toggle('failed', th.spellFailed);
+        bossSpellBadgeEl.textContent = th.spellFailed ? 'BONUS FAILED' : `BONUS ${th.spellBonusValue.toLocaleString()}`;
+      } else {
+        bossSpellBadgeEl.classList.add('hidden');
+      }
+
+      const cutinKey = `${tel.bossName}#${tel.bossPhaseIndex}#${bossChar?.id ?? ''}#${th?.bossTier ?? ''}#${th?.spellId ?? ''}`;
       if (cutinKey !== lastBossCutinKey) {
         lastBossCutinKey = cutinKey;
-        bossCutinNameEl.textContent = tel.bossName;
-        bossCutinSubEl.textContent = tel.bossPhaseLabel;
-        bossCutinEl.classList.add('hidden');
-        void bossCutinEl.offsetWidth; // Restart CSS animation cleanly
-        bossCutinEl.classList.remove('hidden');
-        if (bossCutinTimer !== null) window.clearTimeout(bossCutinTimer);
-        bossCutinTimer = window.setTimeout(() => {
-          bossCutinEl.classList.add('hidden');
-        }, 2550);
+        const shouldCutin = prefs.cutinsEnabled && (!th || th.isSpellCard || tel.bossPhaseIndex === 0);
+        if (shouldCutin) {
+          showBossCutin(bossChar, bossDisplayName, tel.bossPhaseLabel, false, forceTier ?? prefs.playerTier);
+        }
       }
     } else {
       bossBanner.classList.add('hidden');
       bossBanner.classList.remove('is-invuln');
+      bossSpellBadgeEl.classList.add('hidden');
       lastBossCutinKey = '';
     }
 
@@ -538,94 +1424,190 @@ function bootstrap(): void {
       spellBanner.classList.add('hidden');
     }
 
-    // Evolution credit badge & mode-respecting auto-open in Arcade mode
+    // 5. Evolution Modal (Incremental / Lab only)
     const evoText = tel.mode === 'sandbox'
       ? `测试进化三选一`
       : `进化三选一 ◆${tel.evolutionCredits}/${tel.maxEvolutionCredits}`;
     if (btnEvolution.textContent !== evoText) btnEvolution.textContent = evoText;
     btnEvolution.classList.toggle('active', tel.evolutionCredits > 0);
-    if (
+    let evoTel = tel;
+    const shouldAutoPopModal =
       tel.mode === 'arcade' &&
-      tel.autoEvolutionMode === 'modal' &&
-      tel.evolutionCredits > 0 &&
       !tel.pendingEvolutionChoices &&
-      !world.paused
-    ) {
-      world.openEvolutionModal(false);
+      !world.paused &&
+      ((tel.autoEvolutionMode === 'important' && tel.hasImportantEvolution) ||
+        (tel.autoEvolutionMode === 'modal' && tel.evolutionCredits > 0));
+    if (shouldAutoPopModal) {
+      if (world.openEvolutionModal(false)) {
+        evoTel = world.getHudTelemetry();
+      }
     }
-    renderEvolutionModal(world.getHudTelemetry());
+    renderEvolutionModal(evoTel);
 
-    // Auto-investment brief (Arcade mode)
-    if (lblAutoLast.textContent !== tel.lastAutoPurchaseText) {
-      lblAutoLast.textContent = tel.lastAutoPurchaseText;
-    }
-    if (lblAutoNext.textContent !== tel.nextAutoPurchaseText) {
-      lblAutoNext.textContent = tel.nextAutoPurchaseText;
-    }
+    if (lblAutoLast.textContent !== tel.lastAutoPurchaseText) lblAutoLast.textContent = tel.lastAutoPurchaseText;
+    if (lblAutoNext.textContent !== tel.nextAutoPurchaseText) lblAutoNext.textContent = tel.nextAutoPurchaseText;
     barAutoSave.style.width = `${Math.round(tel.targetSaveProgress01 * 100)}%`;
 
-    // Buff chips (includes Momentum streak!)
     const buffChips: string[] = [];
+    if (tel.purifyMagnetTicks > 0) buffChips.push(`全屏磁力 ${(tel.purifyMagnetTicks / 60).toFixed(0)}s`);
     if (tel.momentumStreak > 0) buffChips.push(`连胜${tel.momentumStreak} (-${tel.momentumStreak * 3}%推进)`);
     if (tel.milestoneBonusMult > 1.01) buffChips.push(`里程碑×${tel.milestoneBonusMult.toFixed(2)}`);
-    if (tel.buffs.damageStacks > 0) buffChips.push(`全伤+${tel.buffs.damageStacks * 24}%`);
-    if (tel.buffs.fireRateStacks > 0) buffChips.push(`射速×${Math.pow(1.16, tel.buffs.fireRateStacks).toFixed(2)}`);
-    if (tel.buffs.shieldStacks > 0) buffChips.push(`坚盾×${tel.buffs.shieldStacks}`);
+    if (tel.buffs.damageStacks > 0) buffChips.push(`全伤×${Math.pow(1.16, tel.buffs.damageStacks).toFixed(2)}`);
+    if (tel.buffs.fireRateStacks > 0) buffChips.push(`射速×${Math.pow(1.10, tel.buffs.fireRateStacks).toFixed(2)}`);
     if (tel.buffs.grazeOverdriveStacks > 0) buffChips.push(`擦弹+${tel.buffs.grazeOverdriveStacks * 35}%`);
-    if (tel.buffs.beamSplitStacks > 0) buffChips.push(`分叉+${tel.buffs.beamSplitStacks}`);
+    if (tel.buffs.beamSplitStacks > 0) buffChips.push(`分叉+${Math.min(3, tel.buffs.beamSplitStacks)}`);
     const nextBuffHtml = buffChips.map((b) => `<span class="buff-chip">${b}</span>`).join('');
     if (buffStripEl.innerHTML !== nextBuffHtml) buffStripEl.innerHTML = nextBuffHtml;
 
-    // Update Stats & DPS breakdown modal live only when open (zero wasted DOM work!)
+    // 6. Update Utility Modal live ONLY when visible
     if (!utilityModal.classList.contains('hidden')) {
-      statMaxDepth.textContent = String(tel.career.maxDepthReached);
-      statMaxGraze.textContent = String(tel.career.maxGrazeCount);
-      statTotalKills.textContent = String(tel.career.totalKillsAllTime);
-      const badgeTiers = [50, 100, 150, 200];
-      milestoneWallEl.innerHTML = badgeTiers
-        .map((m) => {
-          const ok = tel.career.milestonesCleared.includes(m) || tel.career.maxDepthReached > m;
-          return `<span class="ms-badge ${ok ? 'cleared' : ''}">${ok ? '✦ ' : ''}${m}层里程碑</span>`;
-        })
-        .join('');
-      weaponDpsListEl.innerHTML = tel.weaponStats
-        .map((ws) => {
-          const pct = Math.round(ws.shareFrac * 1000) / 10;
-          return `
-            <div class="dps-row" style="--w-col:${cssColor(ws.colorHex)}">
-              <span class="dps-name" style="color:${cssColor(ws.colorHex)}">${ws.shortName}</span>
-              <div class="dps-bar-track"><div class="dps-bar-fill" style="width:${Math.max(1, pct)}%"></div></div>
-              <span class="dps-val">${pct.toFixed(1)}% · ${ws.damageText}</span>
-            </div>
-          `;
-        })
-        .join('');
+      const inLab = tel.mode === 'sandbox';
+      labLockedNotice.classList.toggle('hidden', inLab);
+      labControlsWrap.style.opacity = inLab ? '1' : '0.45';
+      labControlsWrap.style.pointerEvents = inLab ? 'auto' : 'none';
+      if (!document.getElementById('utab-stats')!.classList.contains('hidden')) {
+        renderArchiveTab(tel);
+      }
+      if (!document.getElementById('utab-prestige')!.classList.contains('hidden')) {
+        renderPrestigeTab(tel);
+      }
     }
 
     syncDynamicPanels(tel);
   }
 
-  // ---- Wire Controls & Restore Persisted Preferences ----
-  const existingSave = loadSavedRun();
-  if (existingSave) {
-    btnStartContinue.textContent = `继续上次无尽进度（第 ${existingSave.depth} 层 · Lv.${existingSave.level}）`;
-    btnStartContinue.classList.remove('hidden');
-  }
+  // ---- Wire Three-Pillar Title Hub & Mode Navigation ----
+  refreshContinueButton();
+  document.querySelectorAll<HTMLButtonElement>('.thdiff-btn').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.thdiff === prefs.touhouDifficulty);
+    btn.addEventListener('click', () => {
+      prefs.touhouDifficulty = btn.dataset.thdiff as TouhouDifficulty;
+      savePrefs(prefs);
+      document.querySelectorAll<HTMLButtonElement>('.thdiff-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.thdiff === prefs.touhouDifficulty);
+      });
+    });
+  });
+
   btnStartContinue.addEventListener('click', () => {
     startOverlay.classList.add('hidden');
-    switchMode('arcade', loadSavedRun());
+    switchMode('arcade', { savedState: loadSavedRun() });
+  });
+  document.getElementById('start-arcade')!.addEventListener('click', () => {
+    const existing = loadSavedRun();
+    if (existing && existing.depth > 1) {
+      if (!window.confirm(`检测到已有第 ${existing.depth} 层增量存档，确定要覆盖并从第 1 层重新开始吗？`)) {
+        return;
+      }
+    }
+    startOverlay.classList.add('hidden');
+    switchMode('arcade');
+  });
+  document.getElementById('start-touhou')!.addEventListener('click', () => {
+    startOverlay.classList.add('hidden');
+    switchMode('touhou', { touhouDifficulty: prefs.touhouDifficulty });
+  });
+  btnStartTouhouExtra.addEventListener('click', launchTouhouExtra);
+  btnLabLaunchExtra.addEventListener('click', launchTouhouExtra);
+  btnLabDevToggle.addEventListener('click', () => {
+    devUnlockActive = !devUnlockActive;
+    saveDevUnlockFlag(devUnlockActive);
+    syncDevReleaseUi();
+    renderArchiveTab(world.getHudTelemetry());
+  });
+  devModePillEl.addEventListener('click', (e) => {
+    if (!IS_DEV_BUILD && !devUnlockActive) return;
+    e.stopPropagation();
+    devUnlockActive = !devUnlockActive;
+    saveDevUnlockFlag(devUnlockActive);
+    syncDevReleaseUi();
+  });
+  startBadgeEl.addEventListener('click', () => {
+    secretBadgeClicks++;
+    if (secretBadgeClicks >= 5) {
+      secretBadgeClicks = 0;
+      devUnlockActive = !devUnlockActive;
+      saveDevUnlockFlag(devUnlockActive);
+      syncDevReleaseUi();
+    }
   });
   document.getElementById('start-sandbox')!.addEventListener('click', () => {
     startOverlay.classList.add('hidden');
     switchMode('sandbox');
   });
-  document.getElementById('start-arcade')!.addEventListener('click', () => {
-    startOverlay.classList.add('hidden');
-    switchMode('arcade');
-  });
+
+  document.getElementById('btn-mode-hub')!.addEventListener('click', openTitleHub);
+  document.getElementById('btn-th-hub')!.addEventListener('click', openTitleHub);
+  document.getElementById('pt-hub-btn')!.addEventListener('click', openTitleHub);
+  document.getElementById('btn-th-back-hub')!.addEventListener('click', openTitleHub);
 
   btnModeSandbox.addEventListener('click', () => switchMode('sandbox'));
-  btnModeArcade.addEventListener('click', () => switchMode('arcade'));
+  btnModeArcade.addEventListener('click', () => switchMode('arcade', { savedState: loadSavedRun() }));
+  document.getElementById('btn-switch-to-lab')!.addEventListener('click', () => {
+    switchMode('sandbox');
+    updateHud(world.getHudTelemetry());
+  });
+
+  // Touhou Result & Dialogue interactions
+  touhouDialogueEl.addEventListener('click', () => {
+    audio.unlock();
+    world.advanceTouhouDialogue();
+    updateHud(world.getHudTelemetry());
+  });
+  btnThContinue.addEventListener('click', () => {
+    audio.unlock();
+    if (world.continueTouhouRun()) {
+      touhouResultModal.classList.add('hidden');
+      lastResultModalKey = '';
+    }
+  });
+  document.getElementById('btn-th-retry')!.addEventListener('click', () => {
+    touhouResultModal.classList.add('hidden');
+    switchMode('touhou', { touhouDifficulty: prefs.touhouDifficulty });
+  });
+  document.getElementById('btn-th-bomb')!.addEventListener('click', () => {
+    audio.unlock();
+    world.triggerOverdriveRitual();
+  });
+  btnThPause.addEventListener('click', () => { audio.unlock(); togglePause(); });
+  btnThMute.addEventListener('click', () => { audio.unlock(); toggleMute(); });
+
+  // Incremental Farm & Prestige controls
+  btnFarmDepth.addEventListener('click', () => {
+    world.setFarmCurrentDepth(!world.farmCurrentDepth);
+    persistArcadeIfNeeded('驻留切换');
+    updateHud(world.getHudTelemetry());
+  });
+  btnOpenPrestige.addEventListener('click', () => openUtilityTab('prestige'));
+  btnDoPrestige.addEventListener('click', () => {
+    const tel = world.getHudTelemetry();
+    if (!tel.prestige.canRebirth) return;
+    if (!window.confirm(`确认进行「棱镜重构」？\n将重置当前深度回到第 1 层，并永久获得 +${tel.prestige.pendingShards} 棱镜结晶！`)) {
+      return;
+    }
+    audio.unlock();
+    if (world.performPrestigeRebirth() > 0) {
+      persistArcadeIfNeeded('棱镜重构');
+      updateHud(world.getHudTelemetry());
+    }
+  });
+
+  // Lab Rule Simulator & Spell Practice buttons
+  document.querySelectorAll<HTMLButtonElement>('.labsim-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (world.mode !== 'sandbox') return;
+      const sim = btn.dataset.labsim as LabRuleSim;
+      world.setLabRuleSim(sim);
+      document.querySelectorAll<HTMLButtonElement>('.labsim-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.labsim === sim);
+      });
+      updateHud(world.getHudTelemetry());
+    });
+  });
+  document.getElementById('btn-lab-practice-spell')!.addEventListener('click', () => {
+    if (selLabSpell.value) launchSpellPractice(selLabSpell.value);
+  });
+
   document.getElementById('btn-all-on')!.addEventListener('click', () => applyPreset('all'));
   document.getElementById('btn-prism-tesla')!.addEventListener('click', () => applyPreset('prism_tesla'));
   document.getElementById('btn-astral-all')!.addEventListener('click', () => applyPreset('astral'));
@@ -633,12 +1615,14 @@ function bootstrap(): void {
   document.getElementById('pb-prism-tesla')!.addEventListener('click', () => applyPreset('prism_tesla'));
 
   rngSandboxLv.addEventListener('input', () => {
+    if (world.mode !== 'sandbox') return;
     const lv = Number(rngSandboxLv.value);
     lblSandboxLv.textContent = `Lv.${lv}`;
     world.setAllWeaponLevels(lv);
     syncDynamicPanels(world.getHudTelemetry());
   });
 
+  // ---- Visual & Audio Settings ----
   rngOpacity.value = String(prefs.bulletVisPct);
   lblOpacity.textContent = `${prefs.bulletVisPct}%`;
   renderer.playerBulletOpacity = prefs.bulletVisPct / 100;
@@ -690,6 +1674,17 @@ function bootstrap(): void {
     savePrefs(prefs);
   });
 
+  document.getElementById('btn-clear-save')!.addEventListener('click', () => {
+    if (!window.confirm('确定要清除本地【增量推进】存档吗？（东方档案与符卡记录保留）')) return;
+    try {
+      window.localStorage.removeItem(SAVE_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    refreshContinueButton();
+    lblSaveStatus.textContent = '增量存档已清除';
+  });
+
   const qualityLabels: Record<'low' | 'medium' | 'high', string> = { low: '低', medium: '中', high: '高' };
   const applyQuality = (tier: 'low' | 'medium' | 'high') => {
     prefs.qualityTier = tier;
@@ -702,8 +1697,7 @@ function bootstrap(): void {
   applyQuality(prefs.qualityTier);
   document.querySelectorAll<HTMLButtonElement>('.quality-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const q = btn.dataset.quality as 'low' | 'medium' | 'high';
-      applyQuality(q);
+      applyQuality(btn.dataset.quality as 'low' | 'medium' | 'high');
       savePrefs(prefs);
     });
   });
@@ -715,10 +1709,7 @@ function bootstrap(): void {
     btnAlwaysHitbox.classList.toggle('active', on);
   };
   applyHitboxToggle(prefs.alwaysShowHitbox);
-  btnAlwaysHitbox.addEventListener('click', () => {
-    applyHitboxToggle(!prefs.alwaysShowHitbox);
-    savePrefs(prefs);
-  });
+  btnAlwaysHitbox.addEventListener('click', () => { applyHitboxToggle(!prefs.alwaysShowHitbox); savePrefs(prefs); });
 
   const applyBloomToggle = (on: boolean) => {
     prefs.bloomEnabled = on;
@@ -727,42 +1718,500 @@ function bootstrap(): void {
     btnBloomToggle.classList.toggle('active', on);
   };
   applyBloomToggle(prefs.bloomEnabled);
-  btnBloomToggle.addEventListener('click', () => {
-    applyBloomToggle(!prefs.bloomEnabled);
-    savePrefs(prefs);
-  });
+  btnBloomToggle.addEventListener('click', () => { applyBloomToggle(!prefs.bloomEnabled); savePrefs(prefs); });
 
   const applyLineArtSpritesToggle = (on: boolean) => {
     prefs.useLineArtSprites = on;
     renderer.useLineArtSprites = on;
-    btnLineArtSprites.textContent = `线稿精灵通道: ${on ? '开' : '关'}`;
+    btnLineArtSprites.textContent = `角色像素精灵: ${on ? '开' : '关 (几何体)'}`;
     btnLineArtSprites.classList.toggle('active', on);
-    btnArtToggleSprites.textContent = `线稿精灵: ${on ? '开' : '关 (原几何体)'}`;
+    btnArtToggleSprites.textContent = `像素精灵: ${on ? '开' : '关'}`;
     btnArtToggleSprites.classList.toggle('active', on);
   };
   applyLineArtSpritesToggle(prefs.useLineArtSprites);
-  const toggleSprites = () => {
-    applyLineArtSpritesToggle(!prefs.useLineArtSprites);
-    savePrefs(prefs);
-  };
+  const toggleSprites = () => { applyLineArtSpritesToggle(!prefs.useLineArtSprites); savePrefs(prefs); };
   btnLineArtSprites.addEventListener('click', toggleSprites);
   btnArtToggleSprites.addEventListener('click', toggleSprites);
 
-  const applySpriteBackdropToggle = (on: boolean) => {
-    prefs.spriteBackdropOn = on;
-    renderer.spriteBackdropOpacity = on ? 1.0 : 0.0;
-    btnSpriteBackdrop.textContent = `半透明底壳衬底: ${on ? '开' : '纯空心线稿'}`;
-    btnSpriteBackdrop.classList.toggle('active', on);
-    btnArtToggleBackdrop.textContent = on ? '底壳衬底: 暗色半透明 (防穿帮)' : '底壳衬底: 0% 纯空心透明线稿';
-    btnArtToggleBackdrop.classList.toggle('active', on);
+  const applyAfterimagesToggle = (on: boolean) => {
+    prefs.afterimagesEnabled = on;
+    renderer.afterimagesEnabled = on;
+    btnAfterimages.textContent = `角色主题残影: ${on ? '开' : '关'}`;
+    btnAfterimages.classList.toggle('active', on);
+    btnArtToggleAfterimage.textContent = `主题残影: ${on ? '开' : '关'}`;
+    btnArtToggleAfterimage.classList.toggle('active', on);
   };
-  applySpriteBackdropToggle(prefs.spriteBackdropOn);
-  const toggleBackdrop = () => {
-    applySpriteBackdropToggle(!prefs.spriteBackdropOn);
+  applyAfterimagesToggle(prefs.afterimagesEnabled);
+  const toggleAfterimages = () => { applyAfterimagesToggle(!prefs.afterimagesEnabled); savePrefs(prefs); };
+  btnAfterimages.addEventListener('click', toggleAfterimages);
+  btnArtToggleAfterimage.addEventListener('click', toggleAfterimages);
+
+  const applyCutinsToggle = (on: boolean) => {
+    prefs.cutinsEnabled = on;
+    if (!on) {
+      bossCutinEl.classList.add('hidden');
+      playerCutinEl.classList.add('hidden');
+    }
+    btnCutinToggle.textContent = `立绘 Cut-in 演出: ${on ? '开' : '关'}`;
+    btnCutinToggle.classList.toggle('active', on);
+    btnArtToggleCutin.textContent = `立绘Cut-in: ${on ? '开' : '关'}`;
+    btnArtToggleCutin.classList.toggle('active', on);
+  };
+  applyCutinsToggle(prefs.cutinsEnabled);
+  const toggleCutins = () => { applyCutinsToggle(!prefs.cutinsEnabled); savePrefs(prefs); };
+  btnCutinToggle.addEventListener('click', toggleCutins);
+  btnArtToggleCutin.addEventListener('click', toggleCutins);
+
+  // ---- 18×3 Roster Dress-Up, Dynamic 8-Frame Gallery & Cut-In Controller ----
+  const TIER_LABELS: Record<PixelRosterTier, string> = {
+    q: 'Q版（二头身）',
+    chibi: '少女版',
+    adult: '成女版（正常比例）',
+  };
+
+  interface RosterCardRef {
+    readonly id: string;
+    readonly btn: HTMLButtonElement;
+    readonly img: HTMLImageElement;
+    readonly tagsEl: HTMLDivElement;
+  }
+
+  let rosterManifest: PixelRosterManifest | null = null;
+  let gallerySelectedId = prefs.playerCharId;
+  let appliedBossId = '';
+  let appliedBossTier: PixelRosterTier | '' = '';
+  const rosterCardRefs: RosterCardRef[] = [];
+
+  function getActivePlayerChar(): PixelRosterCharacter | null {
+    if (!rosterManifest) return null;
+    return findRosterCharacter(rosterManifest, prefs.playerCharId) ?? rosterManifest.characters[0] ?? null;
+  }
+
+  function getActiveBossChar(encounterName = '50层主宰', depth = 50): PixelRosterCharacter | null {
+    if (!rosterManifest) return null;
+    if (encounterName.includes('糖包')) {
+      return findRosterCharacter(rosterManifest, 'doubao') ?? rosterManifest.characters[0] ?? null;
+    }
+    if (encounterName.includes('降智龙')) {
+      return findRosterCharacter(rosterManifest, 'gpt') ?? rosterManifest.characters[0] ?? null;
+    }
+    const pinned = prefs.bossPinId === 'auto' ? null : prefs.bossPinId;
+    return pickEncounterCharacter(rosterManifest, encounterName, depth, pinned);
+  }
+
+  function applyBossAppearance(bossChar: PixelRosterCharacter, force = false, overrideTier?: PixelRosterTier): void {
+    const useTier = overrideTier ?? prefs.playerTier;
+    if (!force && bossChar.id === appliedBossId && useTier === appliedBossTier) return;
+    appliedBossId = bossChar.id;
+    appliedBossTier = useTier;
+    const runtime = resolveCharacterRuntimeSprite(bossChar, useTier);
+    void renderer.applySlotAppearance(SPRITE_MAJOR_A, runtime.url, characterToBaseMetrics(bossChar, 'major', useTier));
+  }
+
+  function showBossCutin(
+    bossChar: PixelRosterCharacter | null,
+    title: string,
+    subtitle: string,
+    previewOnTop: boolean,
+    tier: PixelRosterTier = prefs.playerTier,
+  ): void {
+    const rim = bossChar ? cssColor(bossChar.magicCircleRimHex) : '#c38aff';
+    const core = bossChar ? cssColor(bossChar.magicCircleCoreHex) : '#faf0ff';
+    bossCutinEl.style.setProperty('--cutin-rim', rim);
+    bossCutinEl.style.setProperty('--cutin-core', core);
+    if (bossChar) {
+      const portUrl = resolveCharacterPortraitUrl(bossChar, tier);
+      if (portUrl) {
+        bossCutinImgEl.src = portUrl;
+        bossCutinImgEl.alt = bossChar.name;
+      }
+    }
+    bossCutinTagEl.textContent = previewOnTop ? '✦ 登场立绘预览 · CUT-IN' : '✦ BOSS 降临 · 符卡宣言';
+    bossCutinNameEl.textContent = title;
+    bossCutinSubEl.textContent = subtitle;
+    bossCutinEl.classList.toggle('preview-top', previewOnTop);
+    bossCutinEl.classList.add('hidden');
+    void bossCutinEl.offsetWidth;
+    bossCutinEl.classList.remove('hidden');
+    if (bossCutinTimer !== null) window.clearTimeout(bossCutinTimer);
+    bossCutinTimer = window.setTimeout(() => {
+      bossCutinEl.classList.add('hidden');
+      bossCutinEl.classList.remove('preview-top');
+    }, 5100);
+  }
+
+  function showPlayerOverdriveCutin(
+    tagText = '✦ 秘仪超载 · OVERDRIVE',
+    subText = '全弹幕极速解放',
+    colorHexOverride?: number,
+  ): void {
+    if (!prefs.cutinsEnabled) return;
+    const playerChar = getActivePlayerChar();
+    if (!playerChar) return;
+    const portUrl = resolveCharacterPortraitUrl(playerChar, prefs.playerTier);
+    if (!portUrl) return;
+    playerCutinEl.style.setProperty('--cutin-rim', cssColor(colorHexOverride ?? playerChar.magicCircleRimHex));
+    playerCutinEl.style.setProperty('--cutin-core', cssColor(playerChar.magicCircleCoreHex));
+    playerCutinImgEl.src = portUrl;
+    playerCutinImgEl.alt = playerChar.name;
+    playerCutinTagEl.textContent = tagText;
+    playerCutinNameEl.textContent = playerChar.name;
+    playerCutinSubEl.textContent = subText;
+    playerCutinEl.classList.add('hidden');
+    void playerCutinEl.offsetWidth;
+    playerCutinEl.classList.remove('hidden');
+    if (playerCutinTimer !== null) window.clearTimeout(playerCutinTimer);
+    playerCutinTimer = window.setTimeout(() => {
+      playerCutinEl.classList.add('hidden');
+    }, 3500);
+  }
+
+  function syncRosterUi(): void {
+    if (!rosterManifest) return;
+    const playerChar = getActivePlayerChar();
+    const detailChar = findRosterCharacter(rosterManifest, gallerySelectedId) ?? playerChar;
+    const tier = prefs.playerTier;
+
+    if (playerChar) {
+      const pUrl = resolveCharacterSpriteUrl(playerChar, tier);
+      if (hudCharSpriteEl.getAttribute('src') !== pUrl) hudCharSpriteEl.src = pUrl;
+      hudCharNameEl.textContent = playerChar.name;
+      hudCharTierEl.textContent = TIER_LABELS[tier];
+      if (startCharSpriteEl.getAttribute('src') !== pUrl) startCharSpriteEl.src = pUrl;
+      startCharNameEl.textContent = playerChar.name;
+    }
+
+    document.querySelectorAll<HTMLButtonElement>('.rtier-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.rtier === tier);
+    });
+    document.querySelectorAll<HTMLButtonElement>('.stier-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.stier === tier);
+    });
+    document.querySelectorAll<HTMLButtonElement>('.roster-tier-card').forEach((b) => {
+      b.classList.toggle('active', b.dataset.previewTier === tier);
+    });
+
+    if (detailChar) {
+      const accent = cssColor(detailChar.magicCircleRimHex);
+      rosterDetailEl.style.setProperty('--rc-col', accent);
+      rosterDetailNameEl.textContent = detailChar.name;
+      const detailPortUrl = resolveCharacterPortraitUrl(detailChar, tier);
+      if (detailPortUrl) {
+        rosterDetailPortraitEl.src = detailPortUrl;
+        rosterDetailPortraitEl.alt = `${detailChar.name} 立绘`;
+      }
+      // 8-frame live animated CSS sprite sheet preview inside Gallery (only update URL when changed to prevent flicker!)
+      const applyPreviewSheet = (el: HTMLElement, tierKey: PixelRosterTier) => {
+        const hasSheet = Boolean(detailChar.sheets?.[tierKey]);
+        const url = detailChar.sheets?.[tierKey] ?? resolveCharacterSpriteUrl(detailChar, tierKey);
+        el.classList.toggle('static-only', !hasSheet);
+        if (el.dataset.bgUrl !== url) {
+          el.dataset.bgUrl = url;
+          el.style.backgroundImage = `url("${url}")`;
+        }
+      };
+      applyPreviewSheet(rosterPreviewQEl, 'q');
+      applyPreviewSheet(rosterPreviewChibiEl, 'chibi');
+      applyPreviewSheet(rosterPreviewAdultEl, 'adult');
+
+      const badges: string[] = [];
+      if (detailChar.sheets?.[tier]) badges.push('<span class="roster-role-badge player">8帧动态</span>');
+      if (detailChar.id === prefs.playerCharId) badges.push('<span class="roster-role-badge player">当前自机</span>');
+      if (prefs.bossPinId === detailChar.id) badges.push('<span class="roster-role-badge boss">指定Boss</span>');
+      rosterDetailBadgesEl.innerHTML = badges.join('');
+
+      const combatIdx = catalog.characterById.get(detailChar.id);
+      const combatDef = combatIdx !== undefined ? catalog.characters[combatIdx] : undefined;
+      if (combatDef) {
+        const formationMap: Record<string, string> = {
+          wing: '翼展随行子机',
+          forward: '前置菱阵子机',
+          column: '贴身秩序双列',
+          spear: '突前尖锋子机',
+          ring: '环绕旋转灵球',
+          twin: '双子镜像子机',
+        };
+        const st = combatDef.stats ?? { speed: 4, focusDps: 4, coverage: 4, grazeControl: 4, crowdClear: 4, bossPressure: 4 };
+        const statBar = (label: string, val: number) => {
+          const pct = Math.max(10, Math.min(100, Math.round((val / 5) * 100)));
+          return `<div class="rcp-stat-row"><span>${label}</span><div class="rcp-stat-bar"><div class="rcp-stat-fill" style="width:${pct}%"></div></div><strong>${val}.0</strong></div>`;
+        };
+        const bossSpells = ALL_TOUHOU_SPELLS_WITH_EXTRA.filter((sp) => sp.bossCharacterId === detailChar.id);
+        const midStages = ALL_TOUHOU_STAGES.filter((s) => s.midboss.characterId === detailChar.id);
+        const seenSet = new Set(archive.spellsSeen);
+        const capSet = new Set(archive.spellsCaptured);
+        let bossCodexHtml = '';
+        if (bossSpells.length > 0 || midStages.length > 0) {
+          const capCount = bossSpells.filter((sp) => capSet.has(sp.spellId)).length;
+          const roleLabels: string[] = [];
+          const mainStage = ALL_TOUHOU_STAGES.find((s) => !s.isExtra && s.bossCharacterId === detailChar.id);
+          if (mainStage) roleLabels.push(`Stage ${mainStage.stageNumber} 关底 Boss`);
+          if (detailChar.id === 'doubao') roleLabels.push('Extra 7面终主 · 糖包 / 增量 200层');
+          if (detailChar.id === 'gpt') roleLabels.push('Extra 7面中Boss · 降智龙 / 增量 250层');
+          for (const ms of midStages) {
+            if (!ms.isExtra) roleLabels.push(`Stage ${ms.stageNumber} 少女中Boss`);
+          }
+          const chips = bossSpells
+            .map((sp) => {
+              const isCap = capSet.has(sp.spellId);
+              const isSeen = seenSet.has(sp.spellId);
+              const unlockedExtra = !sp.isExtra || devUnlockActive || isExtraUnlocked();
+              const cls = isCap ? 'captured' : isSeen ? 'seen' : '';
+              const icon = isCap ? '★' : isSeen ? '◇' : '·';
+              const label = unlockedExtra || isSeen ? sp.spellName : '？？？【隐藏 Extra 符卡】';
+              return `<span class="rcp-spell-chip ${cls}" title="${sp.bossDisplayName}">${icon} ${label}</span>`;
+            })
+            .join('');
+          bossCodexHtml = `
+            <div class="rcp-boss-codex">
+              <div class="rcp-boss-codex-head">
+                <span>⚔ 敌方登场档案：${roleLabels.join(' · ')}</span>
+                ${bossSpells.length > 0 ? `<span>收符 ${capCount}/${bossSpells.length}</span>` : ''}
+              </div>
+              ${chips ? `<div class="rcp-spell-list">${chips}</div>` : `<div class="rcp-lore">中 Boss 招牌弹幕：${midStages.map((ms) => ms.midboss.spellTitle).join(' / ')}</div>`}
+            </div>
+          `;
+        } else {
+          bossCodexHtml = `
+            <div class="rcp-boss-codex">
+              <div class="rcp-boss-codex-head">
+                <span>⚔ 敌方生态位：道中 Q 版精锐 &amp; 增量 50+ 层成女大 Boss 轮换</span>
+              </div>
+            </div>
+          `;
+        }
+        rosterCombatProfileEl.style.setProperty('--rc-col', cssColor(combatDef.themeColor));
+        rosterCombatProfileEl.innerHTML = `
+          <div class="rcp-title-row">
+            <strong>${combatDef.title}</strong>
+            <span class="roster-role-badge player">${combatDef.incremental.passiveTag}</span>
+          </div>
+          ${combatDef.quote ? `<div class="rcp-quote">${combatDef.quote}</div>` : ''}
+          <div>${combatDef.summary}</div>
+          ${combatDef.lore ? `<div class="rcp-lore">${combatDef.lore}</div>` : ''}
+          <div class="rcp-stats-grid">
+            ${statBar('高速机动', st.speed)}
+            ${statBar('集中火力', st.focusDps)}
+            ${statBar('弹幕覆盖', st.coverage)}
+            ${statBar('擦弹容错', st.grazeControl)}
+            ${statBar('清杂效率', st.crowdClear)}
+            ${statBar('攻坚压制', st.bossPressure)}
+          </div>
+          <div class="rcp-grid">
+            <div class="rcp-box">
+              <small>增量专属主武 (Slot 0)</small>
+              <span>★ ${combatDef.incremental.signatureWeaponName}</span>
+            </div>
+            <div class="rcp-box">
+              <small>东方子机 &amp; 专属灵击</small>
+              <span>${formationMap[combatDef.touhou.optionFormation] ?? '标准子机'} · ${combatDef.touhou.bombName.split('「')[0]}</span>
+            </div>
+          </div>
+          ${bossCodexHtml}
+        `;
+      } else {
+        rosterCombatProfileEl.innerHTML = '';
+      }
+
+      const isEquipped = detailChar.id === prefs.playerCharId;
+      btnRosterSetPlayer.textContent = isEquipped ? '✓ 当前自机出战中' : '✦ 设为自机出战';
+      btnRosterSetPlayer.classList.toggle('active', isEquipped);
+    }
+
+    for (const ref of rosterCardRefs) {
+      const ch = findRosterCharacter(rosterManifest, ref.id);
+      if (!ch) continue;
+      const url = resolveCharacterSpriteUrl(ch, tier);
+      if (ref.img.getAttribute('src') !== url) ref.img.src = url;
+      ref.btn.classList.toggle('selected', ref.id === gallerySelectedId);
+      const tags: string[] = [];
+      if (ref.id === prefs.playerCharId) tags.push('<span class="roster-card-tag p">自机</span>');
+      if (prefs.bossPinId === ref.id) tags.push('<span class="roster-card-tag b">Boss</span>');
+      const nextTags = tags.join('');
+      if (ref.tagsEl.innerHTML !== nextTags) ref.tagsEl.innerHTML = nextTags;
+    }
+
+    if (selLabBoss.value !== prefs.bossPinId) {
+      selLabBoss.value = prefs.bossPinId;
+    }
+  }
+
+  function applyPlayerSelection(
+    charId: string,
+    tier: PixelRosterTier,
+    persist = true,
+    syncGallerySelection = true,
+  ): void {
+    prefs.playerCharId = charId;
+    prefs.playerTier = tier;
+    if (syncGallerySelection) gallerySelectedId = charId;
+    world.setPlayerCharacter(charId);
+    if (persist) savePrefs(prefs);
+
+    const playerChar = getActivePlayerChar();
+    if (playerChar) {
+      const runtime = resolveCharacterRuntimeSprite(playerChar, tier);
+      void renderer.applySlotAppearance(SPRITE_AVATAR_A, runtime.url, characterToBaseMetrics(playerChar, 'avatar', tier));
+    }
+    const tel = world.getHudTelemetry();
+    if (!tel.touhou) {
+      const bossChar = getActiveBossChar(tel.bossActive ? tel.bossName : '50层主宰', tel.bossActive ? tel.depth : 50);
+      if (bossChar) applyBossAppearance(bossChar, true);
+    }
+    syncDynamicPanels(tel);
+    syncRosterUi();
+  }
+
+  function stepPlayerCharacter(delta: number): void {
+    if (!rosterManifest || rosterManifest.characters.length === 0) return;
+    const list = rosterManifest.characters;
+    const curIdx = Math.max(0, list.findIndex((c) => c.id === prefs.playerCharId));
+    const next = list[(curIdx + delta + list.length) % list.length]!;
+    applyPlayerSelection(next.id, prefs.playerTier, true);
+  }
+
+  function cyclePlayerTier(): void {
+    const idx = PIXEL_ROSTER_TIERS.indexOf(prefs.playerTier);
+    const nextTier = PIXEL_ROSTER_TIERS[(idx + 1) % PIXEL_ROSTER_TIERS.length]!;
+    applyPlayerSelection(prefs.playerCharId, nextTier, true);
+  }
+
+  function mountRosterManifest(manifest: PixelRosterManifest): void {
+    rosterManifest = manifest;
+    if (!findRosterCharacter(manifest, prefs.playerCharId)) prefs.playerCharId = manifest.characters[0]!.id;
+    if (prefs.bossPinId !== 'auto' && !findRosterCharacter(manifest, prefs.bossPinId)) prefs.bossPinId = 'auto';
+    gallerySelectedId = prefs.playerCharId;
+
+    selLabBoss.innerHTML = '<option value="auto">自动轮换（50/100/150/200+ 全员）</option>';
+    for (const ch of manifest.characters) {
+      const opt = document.createElement('option');
+      opt.value = ch.id;
+      opt.textContent = ch.name;
+      selLabBoss.append(opt);
+    }
+    selLabBoss.value = prefs.bossPinId;
+
+    // 54-Sprite Multi-Tier Ecology Preloader (Q 100..117, Chibi 200..217, Adult 300..317)!
+    // Runs asynchronously after primary avatar/boss mount so startup stays instant.
+    const preloadAll54 = async () => {
+      for (const tier of PIXEL_ROSTER_TIERS) {
+        for (const ch of manifest.characters) {
+          const slotId = rosterSpriteSlot(ch.id, tier);
+          if (slotId <= 0) continue;
+          const runtime = resolveCharacterRuntimeSprite(ch, tier);
+          void renderer.applySlotAppearance(slotId, runtime.url, characterToBaseMetrics(ch, 'major', tier));
+        }
+        await new Promise((r) => window.setTimeout(r, 40));
+      }
+    };
+    void preloadAll54();
+
+    rosterGridEl.innerHTML = '';
+    rosterCardRefs.length = 0;
+    for (const ch of manifest.characters) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'roster-card';
+      btn.style.setProperty('--rc-col', cssColor(ch.magicCircleRimHex));
+      btn.title = `${ch.name}（单击预览，双击直接出战）`;
+
+      const img = document.createElement('img');
+      img.className = 'pixel-sprite';
+      img.src = resolveCharacterSpriteUrl(ch, prefs.playerTier);
+      img.alt = ch.name;
+      img.loading = 'lazy';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'roster-card-name';
+      nameEl.textContent = ch.name.split(' ')[0] || ch.name;
+
+      const tagsEl = document.createElement('div');
+      tagsEl.className = 'roster-card-tags';
+
+      btn.append(img, nameEl, tagsEl);
+      btn.addEventListener('click', () => { gallerySelectedId = ch.id; syncRosterUi(); });
+      btn.addEventListener('dblclick', () => { applyPlayerSelection(ch.id, prefs.playerTier, true); });
+      rosterGridEl.append(btn);
+      rosterCardRefs.push({ id: ch.id, btn, img, tagsEl });
+    }
+
+    applyPlayerSelection(prefs.playerCharId, prefs.playerTier, false);
+  }
+
+  void fetch('/assets/sprites/pixel-roster.json')
+    .then((res) => (res.ok ? res.json() : null))
+    .then((raw) => {
+      const parsed = parsePixelRosterManifest(raw);
+      if (parsed) mountRosterManifest(parsed);
+    })
+    .catch(() => {});
+
+  // Wire HUD, Title Hub, Gallery, and Lab controls
+  document.getElementById('btn-hud-prev-char')!.addEventListener('click', () => stepPlayerCharacter(-1));
+  document.getElementById('btn-hud-next-char')!.addEventListener('click', () => stepPlayerCharacter(1));
+  document.getElementById('btn-hud-cycle-tier')!.addEventListener('click', () => cyclePlayerTier());
+  document.getElementById('btn-start-prev-char')!.addEventListener('click', () => stepPlayerCharacter(-1));
+  document.getElementById('btn-start-next-char')!.addEventListener('click', () => stepPlayerCharacter(1));
+  document.getElementById('btn-start-gallery')!.addEventListener('click', () => openUtilityTab('art'));
+  document.getElementById('btn-start-archive')!.addEventListener('click', () => openUtilityTab('stats'));
+
+  document.querySelectorAll<HTMLButtonElement>('.rtier-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tier = btn.dataset.rtier as PixelRosterTier;
+      if (tier) applyPlayerSelection(prefs.playerCharId, tier, true, false);
+    });
+  });
+  document.querySelectorAll<HTMLButtonElement>('.stier-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tier = btn.dataset.stier as PixelRosterTier;
+      if (tier) applyPlayerSelection(prefs.playerCharId, tier, true, false);
+    });
+  });
+  document.querySelectorAll<HTMLButtonElement>('.roster-tier-card').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tier = btn.dataset.previewTier as PixelRosterTier;
+      if (tier) applyPlayerSelection(prefs.playerCharId, tier, true, false);
+    });
+  });
+
+  btnRosterSetPlayer.addEventListener('click', () => applyPlayerSelection(gallerySelectedId, prefs.playerTier, true));
+  btnRosterSetBoss.addEventListener('click', () => {
+    if (!devUnlockActive) return;
+    audio.unlock();
+    prefs.bossPinId = gallerySelectedId;
     savePrefs(prefs);
-  };
-  btnSpriteBackdrop.addEventListener('click', toggleBackdrop);
-  btnArtToggleBackdrop.addEventListener('click', toggleBackdrop);
+    const bossChar = getActiveBossChar('50层主宰', 50);
+    if (bossChar) applyBossAppearance(bossChar, true);
+    syncRosterUi();
+    utilityModal.classList.add('hidden');
+    startOverlay.classList.add('hidden');
+    if (world.mode !== 'sandbox') switchMode('sandbox');
+    lastBossCutinKey = '';
+    world.spawnSandboxFormation('boss');
+  });
+  btnRosterPreviewCutin.addEventListener('click', () => {
+    if (!rosterManifest) return;
+    const ch = findRosterCharacter(rosterManifest, gallerySelectedId) ?? getActivePlayerChar();
+    if (!ch) return;
+    showBossCutin(ch, ch.name, `${TIER_LABELS[prefs.playerTier]} · 登场立绘试看`, true);
+  });
+
+  selLabBoss.addEventListener('change', () => {
+    prefs.bossPinId = selLabBoss.value || 'auto';
+    savePrefs(prefs);
+    const tel = world.getHudTelemetry();
+    const bossChar = getActiveBossChar(tel.bossActive ? tel.bossName : '50层主宰', tel.bossActive ? tel.depth : 50);
+    if (bossChar) applyBossAppearance(bossChar, true);
+    syncRosterUi();
+  });
+  document.getElementById('btn-lab-spawn-boss')!.addEventListener('click', () => {
+    if (world.mode !== 'sandbox') return;
+    audio.unlock();
+    utilityModal.classList.add('hidden');
+    startOverlay.classList.add('hidden');
+    lastBossCutinKey = '';
+    world.spawnSandboxFormation('boss');
+  });
 
   const applyFloatTextToggle = (on: boolean) => {
     prefs.floatTextEnabled = on;
@@ -772,10 +2221,7 @@ function bootstrap(): void {
     btnFloatText.classList.toggle('active', on);
   };
   applyFloatTextToggle(prefs.floatTextEnabled);
-  btnFloatText.addEventListener('click', () => {
-    applyFloatTextToggle(!prefs.floatTextEnabled);
-    savePrefs(prefs);
-  });
+  btnFloatText.addEventListener('click', () => { applyFloatTextToggle(!prefs.floatTextEnabled); savePrefs(prefs); });
 
   rngDragSens.value = String(prefs.dragSensPct);
   lblDragSens.textContent = `${(prefs.dragSensPct / 100).toFixed(1)}×`;
@@ -787,57 +2233,49 @@ function bootstrap(): void {
     savePrefs(prefs);
   });
 
-  // Weapon category quick filter (All / Signature / Astral / Classic)
   document.querySelectorAll<HTMLButtonElement>('.wcat-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      activeWeaponFilter = (btn.dataset.wcat as 'all' | 'signature' | 'astral' | 'classic') || 'all';
+      activeWeaponFilter = (btn.dataset.wcat as 'all' | 'sub' | 'ascended') || 'all';
       document.querySelectorAll('.wcat-btn').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
       syncDynamicPanels(world.getHudTelemetry());
     });
   });
 
-  // Unified Utility Modal (Stats / Lab / Art Preview / Settings)
-  const openUtilityTab = (tab: 'stats' | 'lab' | 'art' | 'settings') => {
+  type UtilTab = 'stats' | 'prestige' | 'lab' | 'art' | 'settings';
+  const openUtilityTab = (tab: UtilTab) => {
+    const safeTab: UtilTab = tab === 'lab' && !devUnlockActive ? 'stats' : tab;
     input.clearAll();
     utilityModal.classList.remove('hidden');
     document.querySelectorAll<HTMLButtonElement>('.util-tab').forEach((b) => {
-      b.classList.toggle('active', b.dataset.utab === tab);
+      b.classList.toggle('active', b.dataset.utab === safeTab);
     });
-    document.getElementById('utab-stats')!.classList.toggle('hidden', tab !== 'stats');
-    document.getElementById('utab-lab')!.classList.toggle('hidden', tab !== 'lab');
-    document.getElementById('utab-art')!.classList.toggle('hidden', tab !== 'art');
-    document.getElementById('utab-settings')!.classList.toggle('hidden', tab !== 'settings');
+    for (const t of ['stats', 'prestige', 'lab', 'art', 'settings'] as const) {
+      document.getElementById(`utab-${t}`)!.classList.toggle('hidden', safeTab !== t);
+    }
     updateHud(world.getHudTelemetry());
   };
   document.getElementById('btn-open-stats')!.addEventListener('click', () => openUtilityTab('stats'));
   document.getElementById('btn-open-lab')!.addEventListener('click', () => openUtilityTab('lab'));
   document.getElementById('btn-open-art')!.addEventListener('click', () => openUtilityTab('art'));
   document.getElementById('btn-open-settings')!.addEventListener('click', () => openUtilityTab('settings'));
-  document.getElementById('btn-art-spawn-boss')!.addEventListener('click', () => {
-    audio.unlock();
-    utilityModal.classList.add('hidden');
-    startOverlay.classList.add('hidden');
-    if (world.mode !== 'sandbox') switchMode('sandbox');
-    world.spawnSandboxFormation('boss');
-  });
+  document.getElementById('btn-th-stats')!.addEventListener('click', () => openUtilityTab('stats'));
+  document.getElementById('btn-th-art')!.addEventListener('click', () => openUtilityTab('art'));
+  document.getElementById('btn-th-settings')!.addEventListener('click', () => openUtilityTab('settings'));
   document.getElementById('pt-stats-btn')!.addEventListener('click', () => openUtilityTab('stats'));
   document.getElementById('btn-close-util')!.addEventListener('click', () => utilityModal.classList.add('hidden'));
   utilityModal.addEventListener('click', (e) => {
     if (e.target === utilityModal) utilityModal.classList.add('hidden');
   });
   document.querySelectorAll<HTMLButtonElement>('.util-tab').forEach((btn) => {
-    btn.addEventListener('click', () => openUtilityTab(btn.dataset.utab as 'stats' | 'lab' | 'art' | 'settings'));
+    btn.addEventListener('click', () => openUtilityTab(btn.dataset.utab as UtilTab));
   });
 
   btnPause.addEventListener('click', () => { audio.unlock(); togglePause(); });
   btnMute.addEventListener('click', () => { audio.unlock(); toggleMute(); });
   ptMuteBtn.addEventListener('click', () => { audio.unlock(); toggleMute(); });
 
-  const triggerOd = () => {
-    audio.unlock();
-    world.triggerOverdriveRitual();
-  };
+  const triggerOd = () => { audio.unlock(); world.triggerOverdriveRitual(true); };
   document.getElementById('btn-overdrive')!.addEventListener('click', triggerOd);
   document.getElementById('pb-overdrive')!.addEventListener('click', triggerOd);
   btnAutoOd.addEventListener('click', () => {
@@ -853,65 +2291,96 @@ function bootstrap(): void {
     if (opened) renderEvolutionModal(world.getHudTelemetry());
   });
 
-  const evoModeLabels: Record<'modal' | 'auto' | 'manual', string> = {
-    modal: '进化: 弹窗',
+  const evoModeLabels: Record<EvolutionMode, string> = {
+    important: '进化: 仅重要',
     auto: '进化: 自动托管',
     manual: '进化: 手动',
+    modal: '进化: 全弹窗',
   };
   world.setAutoEvolutionMode(prefs.autoEvolutionMode);
+  world.setBuffStrategy(prefs.buffStrategy);
   btnEvoMode.textContent = evoModeLabels[prefs.autoEvolutionMode];
-  btnEvoMode.classList.toggle('active', prefs.autoEvolutionMode === 'auto');
+  btnEvoMode.classList.toggle('active', prefs.autoEvolutionMode === 'important' || prefs.autoEvolutionMode === 'auto');
   btnEvoMode.addEventListener('click', () => {
-    const order: ('modal' | 'auto' | 'manual')[] = ['modal', 'auto', 'manual'];
-    const next = order[(order.indexOf(world.autoEvolutionMode) + 1) % order.length]!;
+    const order: EvolutionMode[] = ['important', 'auto', 'manual'];
+    const curIdx = order.indexOf(world.autoEvolutionMode);
+    const next = order[(curIdx >= 0 ? curIdx + 1 : 0) % order.length]!;
     prefs.autoEvolutionMode = next;
     world.setAutoEvolutionMode(next);
     btnEvoMode.textContent = evoModeLabels[next];
-    btnEvoMode.classList.toggle('active', next === 'auto');
+    btnEvoMode.classList.toggle('active', next === 'important' || next === 'auto');
     savePrefs(prefs);
+  });
+
+  const syncBuffStrategyUi = (strat: BuffStrategy) => {
+    document.querySelectorAll<HTMLButtonElement>('.buffstrat-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.buffstrat === strat);
+    });
+  };
+  syncBuffStrategyUi(prefs.buffStrategy);
+  document.querySelectorAll<HTMLButtonElement>('.buffstrat-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const strat = (btn.dataset.buffstrat as BuffStrategy) || 'offense';
+      prefs.buffStrategy = strat;
+      world.setBuffStrategy(strat);
+      syncBuffStrategyUi(strat);
+      savePrefs(prefs);
+    });
   });
 
   document.querySelectorAll<HTMLButtonElement>('.preset-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const preset = btn.dataset.preset as 'balanced' | 'offense' | 'afk_defense' | 'prism_tesla';
+      const preset = (btn.dataset.preset as AutoPlayPreset) || 'core_carry';
       world.setAutoPlayPreset(preset);
       document.querySelectorAll('.preset-btn').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
     });
   });
 
-  // Spawn buttons
+  // Lab-only Spawn / HP Scale / Speed buttons (strictly gated to Lab mode!)
   document.querySelectorAll<HTMLButtonElement>('.spawn-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (world.mode !== 'sandbox') return;
       audio.unlock();
-      const kind = btn.dataset.spawn as 'mixed' | 'swarm' | 'elite' | 'boss' | 'boss100' | 'boss150' | 'boss200' | 'shield_sniper' | 'portal_blink' | 'dummies';
+      const kind = btn.dataset.spawn as
+        | 'mixed'
+        | 'swarm'
+        | 'elite'
+        | 'boss'
+        | 'boss100'
+        | 'boss150'
+        | 'boss200'
+        | 'boss_sugar'
+        | 'boss_derp'
+        | 'shield_sniper'
+        | 'portal_blink'
+        | 'dummies';
       document.querySelectorAll('.spawn-btn').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
       world.spawnSandboxFormation(kind);
     });
   });
   document.getElementById('pb-boss')!.addEventListener('click', () => {
+    if (world.mode !== 'sandbox') return;
     audio.unlock();
     world.spawnSandboxFormation('boss');
   });
 
-  // Sandbox enemy durability multiplier (0.5x / 1x / 3x / 10x)
   document.querySelectorAll<HTMLButtonElement>('.hp-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (world.mode !== 'sandbox') return;
       const scale = Number(btn.dataset.hpscale) || 1;
       world.setSandboxHpScale(scale);
       lblHpScale.textContent = `${scale}×`;
       document.querySelectorAll('.hp-btn').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
-      if (world.mode === 'sandbox') {
-        world.spawnSandboxFormation(world.sandboxFormation);
-      }
+      world.spawnSandboxFormation(world.sandboxFormation);
     });
   });
 
-  // Time scale buttons (0.25x slow-mo to inspect Prism refraction & Tesla fractal arcs!)
   document.querySelectorAll<HTMLButtonElement>('.spd-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (world.mode !== 'sandbox') return;
       timeScale = Number(btn.dataset.spd) || 1;
       lblSpeed.textContent = `${timeScale}×`;
       document.querySelectorAll('.spd-btn').forEach((b) => b.classList.remove('active'));
@@ -919,7 +2388,7 @@ function bootstrap(): void {
     });
   });
 
-  // Portrait focus button (press-and-hold slow precision!)
+  // Portrait thumb-friendly Focus button & drawer toggle
   const ptFocusBtn = document.getElementById('pt-focus-btn')!;
   ptFocusBtn.addEventListener('pointerdown', () => { input.touchFocusHeld = true; ptFocusBtn.classList.add('active'); });
   const releaseFocus = () => { input.touchFocusHeld = false; ptFocusBtn.classList.remove('active'); };
@@ -927,15 +2396,21 @@ function bootstrap(): void {
   ptFocusBtn.addEventListener('pointercancel', releaseFocus);
   ptFocusBtn.addEventListener('pointerleave', releaseFocus);
 
-  // Portrait panel drawer toggle
-  let mobileDrawerStep = 0; // 0 closed, 1 left weapons, 2 right stats
+  let mobileDrawerStep = 0;
   document.getElementById('pt-panel-btn')!.addEventListener('click', () => {
-    mobileDrawerStep = (mobileDrawerStep + 1) % 3;
+    if (world.mode === 'touhou') {
+      mobileDrawerStep = mobileDrawerStep === 2 ? 0 : 2;
+    } else {
+      mobileDrawerStep = (mobileDrawerStep + 1) % 3;
+    }
     leftWing.classList.toggle('mobile-open', mobileDrawerStep === 1);
     rightWing.classList.toggle('mobile-open', mobileDrawerStep === 2);
   });
 
-  // Keep viewport crisp on any resize / orientation change!
+  // Reliable exit auto-save for Incremental mode
+  window.addEventListener('pagehide', () => persistArcadeIfNeeded('退页'));
+  window.addEventListener('beforeunload', () => persistArcadeIfNeeded('退页'));
+
   const onResize = () => {
     renderer.resize(window.innerWidth, window.innerHeight, window.devicePixelRatio);
     floatText.resize(window.innerWidth, window.innerHeight, window.devicePixelRatio);
@@ -943,11 +2418,13 @@ function bootstrap(): void {
   window.addEventListener('resize', onResize);
   onResize();
 
-  // Initial panel mount ONCE & demo render behind title overlay
-  world.reset('sandbox');
+  world.reset(devUnlockActive ? 'sandbox' : 'arcade');
+  if (!devUnlockActive) {
+    world.paused = true;
+    document.body.dataset.mode = 'arcade';
+  }
   mountStaticPanels(world.getHudTelemetry());
 
-  // Blur any HUD button after click so Spacebar never re-triggers a focused button
   document.querySelectorAll<HTMLButtonElement>('.hud-wing button, .portrait-top button, .portrait-bottom button').forEach((btn) => {
     btn.addEventListener('click', () => btn.blur());
   });
@@ -961,7 +2438,7 @@ function bootstrap(): void {
     lastNow = now;
 
     if (!world.paused) {
-      accumulator += rawDt * timeScale;
+      accumulator += rawDt * (world.mode === 'sandbox' ? timeScale : 1.0);
       let steps = 0;
       const maxCatchup = 4;
       while (accumulator >= FIXED_DT && steps < maxCatchup) {
@@ -974,11 +2451,24 @@ function bootstrap(): void {
     }
 
     world.publishSnapshot(snapshot);
-    audio.setState(world.paused, snapshot.majorEncounterActive, snapshot.tierLevel);
+    if (snapshot.avatar.overdriveActive && !prevOverdriveActive && world.mode !== 'touhou') {
+      showPlayerOverdriveCutin();
+    }
+    prevOverdriveActive = snapshot.avatar.overdriveActive;
+    const activeBossDefId =
+      world.activeBossRow >= 0 && world.enemies.pool.alive[world.activeBossRow] === 1
+        ? catalog.enemies[world.enemies.defId[world.activeBossRow]!]?.def.id
+        : '';
+    const extraBgmActive =
+      (world.mode === 'touhou' && world.touhou.stageIndex === 6) ||
+      (world.mode === 'sandbox' && world.touhou.practiceSpellId !== null && world.touhou.stageIndex === 6) ||
+      activeBossDefId === 'enemy.boss_hidden_sugar_bao' ||
+      activeBossDefId === 'enemy.boss_hidden_derp_dragon';
+    audio.setState(world.paused, snapshot.majorEncounterActive, snapshot.tierLevel, extraBgmActive);
     audio.ingestCues(snapshot.cues);
-    renderer.render(snapshot, rawDt * timeScale);
+    renderer.render(snapshot, rawDt * (world.mode === 'sandbox' ? timeScale : 1.0));
     floatText.ingestCues(snapshot.cues);
-    floatText.render(renderer.viewport, rawDt * timeScale);
+    floatText.render(renderer.viewport, rawDt * (world.mode === 'sandbox' ? timeScale : 1.0));
 
     if (now - lastHudSyncMs >= 100) {
       lastHudSyncMs = now;

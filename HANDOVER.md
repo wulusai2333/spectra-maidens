@@ -1,161 +1,120 @@
 # 项目交接文档（HANDOVER）
 
-> **项目名称**：幻想棱镜 · 增量弹幕（`prism-danmaku`）
+> **项目名称**：幻想棱镜 · 三板块弹幕（`prism-danmaku`）
 > **工作目录**：`F:\Game\Gemini`
-> **交接时间**：2026-12-28（美术视觉原型收工更新）
-> **当前里程碑状态**：**M0 ~ M4 及进阶打磨全部完成**；本轮已完成 **路线 A · WebGL2 透明线稿精灵通道** 搭建与 **双角色（主角鲸鱼娘 + Boss 白紫龙娘）立绘/精灵基调定稿**，全部门禁检查、测试与构建全绿。
-> **架构与设计总入口**：`DESIGN.md` 及 `docs/00` ~ `docs/06`（已同步至最新实现与统一用词规范）。
+> **交接时间**：2026-12-30（Phase 0 ~ Phase 4C 全面收官，五道门禁全绿）
+> **当前里程碑状态**：**Phase 0 ~ Phase 4C 全部落成并完成数值、剧情、全息图鉴与双模式终验**（**13 文件 / 64 测试全绿**，具备正式发布条件）。
+> **架构与设计总入口**：`DESIGN.md`、`docs/00` ~ `docs/09`（三板块总纲见 `docs/08-three-pillar-game-spec.md`，Phase 4 规格书见 `docs/09-phase4-spec.md`）、东方机制参考 `东方玩法机制.md` 及角色资产索引 `assets-src/characters/README.md`。
 
 ---
 
 ## 一、快速启动与验收命令
 
-环境要求：Node.js `>= 22`（实测 `v22.19.0`）、pnpm `11.x`（实测 `11.21.0`，已在 `pnpm-workspace.yaml` 允许 `esbuild` 构建）。
+环境要求：Node.js `>= 22`（实测 `v22.19.0`）、pnpm `11.x`（实测 `11.21.0`）、Python `3.14` + `Pillow`（仅本地精灵/立绘产线使用，前端运行与构建不依赖 Python）。
 
-```bash
-pnpm install            # 安装 workspace 依赖
-pnpm dev                # 启动 Vite 开发服（默认 http://127.0.0.1:5173/）
-pnpm check:boundaries   # 架构分层边界检查（core 零领域词 / engine 不依赖 content / 渲染与音频只读）
-pnpm typecheck          # 全仓 TypeScript 严格模式检查（noUncheckedIndexedAccess 开启）
-pnpm test               # 运行 Vitest 全量自动化测试
-pnpm build              # 生产构建（输出 apps/web/dist）
+```powershell
+pnpm install                         # 安装 workspace 依赖
+pnpm dev                             # 启动 Vite 开发服（默认 http://127.0.0.1:5173/，DEV 默认全内容可测）
+pnpm check:boundaries                # 架构分层边界检查（core 零领域词 / engine 不依赖 content / 渲染与音频只读）
+pnpm check:assets                    # 全员 18×3 静态精灵 + 54 动态表 + 分形态立绘 + 索引文档零断链校验
+pnpm typecheck                       # 全仓 TypeScript 严格模式检查（noUncheckedIndexedAccess 开启）
+pnpm test                            # 运行 Vitest 全量自动化测试
+pnpm build                           # 生产构建（输出 apps/web/dist，发布版默认锁定实验室与隐藏 Extra）
+python tools/extract-first-frames.py # 从 sheets_transparent_2k/ 无损切出 54 张第 1 帧透明 PNG 至 q/chibi/adult/
+python tools/rebuild-roster.py       # 一键全量重建 54 静图 + 54 动态表 + 54 分形态立绘 + 6 总览图 + pixel-roster.json
 ```
 
 **当前门禁实测状态（全部绿灯）**：
-- **全仓直撞词扫描**：**`TOTAL_HITS=0`**
 - `pnpm check:boundaries`：**0 violations**
+- `pnpm check:assets`：**18 characters, 54 sprites, 18 default + 54 tier portraits, 54 animated sheets, 123 README links, 0 errors**
 - `pnpm typecheck`：**0 errors**
-- `pnpm test`：**5 test files / 27 tests passed**
-- `pnpm build`：**PASS**（35 modules，生产包约 `71.25 kB` gzip）
+- `pnpm test`：**13 test files / 64 tests passed**（含 `phase4a-loadout-and-characters.test.ts`、`phase4b-boss-ecology-and-difficulty.test.ts`、`phase4c-finale-and-balance.test.ts`、`three-pillar-modes.test.ts`、`audio-engine.test.ts`、`pixel-roster.test.ts`、18 自机 ±15% 公平门禁、1–200 层双 Bot 与视觉密度压测）
+- `pnpm build`：**PASS**（45 modules，生产 JS 约 `146.55 kB` gzip）
 
 ---
 
-## 三点五、本轮收工记录 · 美术与视觉表现升级（2026-12-28）
+## 二、已完成里程碑全景（Phase 0 ~ Phase 4B）
 
-### 1. 已定稿画风基调
-确定采用 **「暗色星穹半透明底壳 + 极简霓虹发光线稿 + 灵魂五官/特征标记实色点亮」** 统一风格：
-- **为什么放弃 100% 纯空心透明线稿**：满屏棱镜激光与弹幕会穿透空心轮廓切碎五官，暗色半透明底壳（局内精灵 `~76%–80%`，立绘 `~54%–58%`）既维持星穹极简通透感，又能稳稳压住背后穿过的激光。
-- **主角 · Q版鲸鱼娘（参考 `ai-girls/.../chibi-aigengtu-05-chibi-blue-maid.png`）**：
-  - 资产：`apps/web/public/assets/sprites/player_whale_sprite.png`（512²）、`apps/web/public/assets/portraits/player_whale_portrait.png`（700×900）。
-  - 基调定稿：以**可爱 2 头身 + 利落纯白高光睫毛 + 极简冰蓝线稿眼瞳 + 发光鲸鱼围裙徽章 / 鲸鳍耳 / 左耳蝴蝶结 / 鲸鱼尾**为准（立绘与精灵已统一口径）。
-- **Boss · Q版白紫龙娘（参考 `ai-chan-sheets/.../13_GPT娘_Q版白紫龙娘/01_三视图`）**：
-  - 资产：`apps/web/public/assets/sprites/boss_dragon_sprite.png`（512²）、`apps/web/public/assets/portraits/boss_dragon_portrait.png`（648×900）。
-  - 基调定稿（方向①）：暗紫半透明底壳 + 纯白/淡紫发光线稿 + **原版实色大白眼（深紫睫毛框）+ 微醺腮红 + 粉红张嘴 + 双股晶莹亮蓝口水** + 紫色龙角 / 六环花结发饰与腰饰 / 蝠翼 / 鳞片龙尾。
+### 1. 三板块统一架构 & 发布版/开发版严格隔离
+- **三板块分流**：**特效实验室（`'sandbox'`）** / **增量推进 v3（`'arcade'`）** / **东方 6 面 + Extra 7 面街机（`'touhou'`）**，存档与生涯统计彻底隔离。
+- **开发版 vs 发布版 + 隐藏开关**（`apps/web/src/main.ts`、`apps/web/src/styles.css`）：
+  - **开发版（`pnpm dev` / `?dev=1`）**：默认开启 `DEV · 全内容可测`，可直达实验室、Extra 7 面与全部 26 张符卡单练；点击主大厅 `DEV` 徽章或实验室按钮可随时切到「发布版预览 · 锁定」验收隔离效果。
+  - **发布版（`pnpm build` / `?release=1`）**：通过 `body[data-release-locked="1"]` + 运行时硬拦截（`switchMode`、`launchSpellPractice`、`openUtilityTab`、`btnRosterSetBoss`），**彻底隐藏并封禁一切实验室入口**（大厅实验室卡片、左侧栏切实验室、右侧栏实验室入口、工具弹窗实验室页签、画廊召唤 Boss、档案单练按钮），同时主大厅自动切换为对称双列布局；Extra 7 面需通关任意难度 6 面解锁（或**连点主大厅顶部徽章 5 次**开启隐藏测试开关）。
 
-### 2. 已落地的引擎与渲染改动
-- **`packages/core/src/presentation.ts`**：新增纯表现层槽位常量（`SPRITE_NONE` / `SPRITE_AVATAR_A` / `SPRITE_MAJOR_A`）、`InstanceLayerBuffer.spriteIds`（不改动 `INSTANCE_STRIDE=12`，保持零领域词）以及 `AvatarRenderState.tilt / spriteId`。
-- **`packages/engine/src/world.ts`**：`publishSnapshot` 发布 `avatar.tilt`、`avatar.spriteId` 及 Boss `unit.spriteIds`。
-- **`packages/render-webgl/src/shaders.ts` & `renderer.ts`**：
-  - 新增 `SPRITE_VERT` / `SPRITE_FRAG` WebGL2 透明线稿精灵管线，支持纹理加载（未加载时无缝回退原 SDF 几何体）、受击白金闪光、感电蓝光、L6.5 穿透弹幕双通道透显、直立悬浮呼吸与平移微倾角；
-  - Shift 精准模式判定点与擦弹环强制绘制在自机精灵顶层（L8.5）；
-  - **已修复关键避坑**：竞技场逻辑坐标 `+Y` 向下且 WebGL 默认 `UNPACK_FLIP_Y_WEBGL = 0`，因此 `SPRITE_VERT` 必须使用 `vUv = vec2(aQuad.x * 0.5 + 0.5, aQuad.y * 0.5 + 0.5)`（切勿用 `0.5 - aQuad.y * 0.5` 否则上下倒置）。
-- **`apps/web/`**：接入角色纹理预加载、Boss 登场/转阶段透明线稿立绘切入条（`#boss-cutin`）、右侧栏 **「🎨 角色线稿」** 预览标签页（含实寸对比、线稿/几何体切换、暗色底壳/纯空心对比、一键刷白紫龙娘 Boss）。
-- 预览对照图留档：`apps/web/public/assets/previews/dragon_3styles_compare.png`、`character_lineart_preview.png`。
+### 2. Phase 4A：增量模式 v3 构筑重构 & 18 自机基础框架
+- **「1 专属主武 + 3 副武槽 + 至多 4 进阶槽」**：
+  - 7 把轻盈副武（开局 1 槽，8 层 / 20 层解锁第 2 / 3 槽）；
+  - 5 把重型进阶大招（击破 50 / 100 / 150 / 200 层大 Boss 各解锁 1 槽并弹窗免费挑 1 把），采用低频错峰节拍防止糊屏；
+  - **频率硬上限 + 溢出射速转伤害**（`overflowMul ≤ 3.2×`），射速叠满绝不糊屏且不亏 DPS。
+- **18 位自机统一注册**（`packages/content/src/characters.ts`）：六大原型（`homing_seeker / prism_lance / precision_needle / storm_axe / petal_cadence / tactical_anchor`），前 6 位标杆角色（`deepseek / gpt / claude / gemini / grok / doubao`）已完成深度手感与增量专属主武雕琢，其余 12 位已配齐完整可玩档案与可视子机阵型。
 
-### 3. 下一步计划（下次开工直接从这里接续）
-1. **角色精灵图部件拆分 & 行动动态化（先以鲸鱼娘 + 白紫龙娘打通标杆）**：
-   - 将单张静态精灵拆分为 **层级部件图集/多部件槽位**（如：鲸鱼娘拆出 `本体/头身` + `双鲸鳍耳` + `大鲸鱼尾` + `飘动后发/裙摆`；白紫龙娘拆出 `本体/头身` + `左右蝠翼` + `摆动鳞片龙尾` + `飘动流苏花结` + `可选表情层`）；
-   - 在 `renderer.ts` 扩展轻量 **2D 多部件挂点/骨骼微动层**（按移动速度、转向惯性、悬浮相位、施法/破阶段/受击触发摆尾、扇翼、发丝随动、滞后回弹等动态，零额外物理引擎依赖）；
-2. **基调与动态验证满意后再批量扩展**：
-   - 补齐其余 3 大 Boss（50 / 150 / 200 层，白紫龙娘归位 100 层白紫幻月主）及精英/杂兵极简符号线稿；
-   - 推进 Boss 专属秘阵法阵、破阶段 0.15s Hitstop 顿帧与每 50 层星空主题背景切换。
+### 3. Phase 4B：难度结构分层 · 6 面 18 符卡重做 · 隐藏 Extra 7 面 · 54 形象全上岗
+- **4 档结构难度分层 + Boss 存活保底**（`packages/engine/src/touhou-mode.ts`、`world.ts`）：
+  - 补齐 `tierLevel (0..3)`、`bossHpMul (0.72 / 1.00 / 1.28 / 1.55)`、`spellArmorTicks`、`bombBossDmgCap`；
+  - **Lunatic 对标东方正作硬核**（`1.95×` 密度、`1.52×` 射频、`1.34×` 弹速、`1.55×` 血量 + 全层反旋/反弹/停顿变轨/预警激光 + `< 30%` 残血发狂），普通玩家无法无伤过；
+  - 全 6 面 Boss 血量重标 + **开场 3–5 秒符卡护甲（25% → 100% 平滑承伤）** + **Bomb 对 Boss 伤害上限**，彻底根治 Boss 3 秒蒸发问题。
+- **4 种 Boss 弹幕原语**：
+  1. 墙壁反弹弹（`motion.enemy_bounce`：`bullet.enemy_boss_bounce_orb / kunai`）；
+  2. 加速旋瓣（`motion.enemy_curve_accel`：`bullet.enemy_boss_curve_petal`）；
+  3. 停顿悬停 → 转向/自机狙二次突刺（`bullet.enemy_boss_pause_reaim / pause_turn`）；
+  4. **带真实碰撞与激光擦弹的预警激光**（`BEAM_FLAG_HOSTILE_LETHAL`，warmup 期间呈脉冲红/彩预警线，active 期间展开高能光柱并触发 10 帧决死）。
+- **6 面 18 张符卡 + 6 位少女中 Boss + 14 组自机×Boss 彩蛋对话**（`packages/engine/src/touhou-director.ts`）：
+  - 每张符卡独立多轨时间轴 + 阶段专属位移（`center_anchor / pendulum / bouncy_arc / aggressive_lunge / twin_sway / rage_orbit / figure8`）；
+  - 6 面少女中 Boss（Seed / Kimi / 混元 / 千问 / Gemini Pro / DeepSeek）严格低于关底 Boss 压迫感，消除倒挂；
+  - 自机释放 Bomb 触发左侧专属角色立绘 Cut-in 与专属灵击宣言。
+- **隐藏 Extra 7 面「深夜降智星海」（TAS / 超级高手级无伤试炼）**：
+  - **中 Boss · 降智龙（Q 版 GPT · 深夜 INT4 量化态）**：3 张高难独立符卡（`INT4 量化丢失` / `429 限流风暴` / `上下文溢出`）；
+  - **关底 Boss · 糖包（Q 版豆包 · 十亿日活奶龙真身）**：5 张极难终极符卡，其中终符 **`终符「假装正经 1 秒 · 宇宙级奶龙大爆发！」`** 开场 1.0 秒切换成女版 `adult` 豆包与黄金预警激光，第 60 帧瞬间切回 Q 版奶龙本体开启终极狂暴弹幕。
+- **54 形象三档生态全上岗**：
+  - 通过 `rosterSpriteSlot(charId, tier)`（`100..117` Q 版 / `200..217` 少女版 / `300..317` 成女版）异步预加载全部 54 套 8 帧动态表；
+  - `renderer.ts` 按 `unitRank` 区分视觉权重：Q 版小怪紧凑无大法阵无残影（仅极淡暗红敌环）、少女精英/中 Boss 配轻量光环、关底/成女大 Boss 保留完整和风法阵与主题残影。
 
----
+### 4. Phase 4C 收官打磨（18 自机全精雕 · 全员剧情与多结局 · 全息图鉴 · 增量 200+ 隐藏 Boss · Extra BGM）
+- **18 自机全员精雕 + 专属主武弹型**（`packages/content/src/bullets.ts`、`characters.ts`）：新增 14 种专属主武配方（DeepSeek 命中分裂微针、豆包墙壁弹跳甜甜圈、千问停顿绽放折扇瓣、Kimi 正弦蛇行长笛波、GLM 狐火樱爆、MiniMax 快门声爆、MiMo 闪追雷兔针、Seedance 抽帧定格光镖、Mistral 真正回旋法棍、Llama 开源击破连环爆、混元扩张三维星环、LongCat 闪送星符、StepFun 折射双翼星矢、文心消弹墨韵护壁脉冲）与被动视觉反馈（连射会心火花、破盾特效飘字），全员东方模式 DPS 收紧至 **`±15%` 公平门禁**。
+- **双隐藏 Boss 入驻增量 200+ 层**（`packages/content/src/enemies.ts`、`director.ts`、`world.ts`）：`200 层` 登场隐藏终主 **糖包（十亿日活奶龙真身）**（Q 版豆包出场 + 阶段 IV 1 秒成女严肃假动作切回 Q 版）、`250 层` 登场隐藏奇袭 **降智龙（深夜 INT4 量化态）**（Q 版 GPT），击破额外奖励 **+3 棱镜结晶** 与 `1.45×` 里程碑增幅，并在实验室提供一键召唤按钮。
+- **全 18 自机剧情、彩蛋对话与多结局文案**（`packages/engine/src/touhou-mode.ts`、`touhou-director.ts`）：6 面 + Extra 7 面全部升级为 3–4 句战前对白 + 击败战后台词，补齐覆盖全部 18 自机的 37 组专属彩蛋对话，并实装 6 面 1CC（18 自机专属尾声）/ 算力续费通关 / Extra 7 面传说制霸多结局结算剧情。
+- **画廊升级为「全息战斗图鉴」+ UI 文案全面校对 + Extra 7 面专属 BGM**（`apps/web/index.html`、`main.ts`、`styles.css`、`packages/audio/src/audio-engine.ts`）：画廊详情新增角色语录、背景小传、六维手感数值条与 Boss 符卡图鉴（实时同步已遭遇/已收取进度）；全面更新大厅/结算/Extra 对话框旧文案；为 Extra 7 面与增量隐藏双 Boss 新增 168/178 BPM G# 小调高张力程序化 BGM 变奏。
 
-## 二、全仓统一用词规范（去撞词口径）
-
-后续新增文案、注释、测试或文档请严格延续以下统一口径，避免直接撞词：
-- **项目包名**：`prism-danmaku`
-- **重装招牌武器**：**棱镜折射炮**（`weapon.prism_cannon` / 聚能棱镜塔阵 / 棱镜雷暴网）、**高压磁暴炮**（`weapon.arc_cannon` / 高压线圈阵列 / 磁暴连锁风暴）
-- **和风绮丽弹幕体系**：**绮梦弹幕海**、**极险擦弹**、**秘仪超载**、**秘阵 I–IV**（`phasePatternNames`）、**太极灵玉环**（`weapon.spirit_orbs`）、**赤白灵符**（`bullet.shrine_talisman`）、**星辉魔女风**、**绯雪双旋樱**、**晦月星河万华幕**；武器分类 `category` 为 `'signature' | 'astral' | 'classic'`。
-
----
-
-## 三、已完成阶段总览（M0 ~ M4 + 进阶精修）
-
-### 1. M0 · 六轴正交解耦核心骨架
-- **`packages/core`**（零领域词内核，受 `tools/check-boundaries.mjs` 自动守护）：
-  - `bignum.ts`：规范化十进制大数 `(m, e)`，支持 $10^{359}+$ 无溢出/无 NaN 确定性运算与格式化；
-  - `prng.ts`：命名 `xoshiro128**` PRNG 流银行（禁用 `Math.random`），带状态摘要；
-  - `pool.ts`：固定容量代际句柄 `SlotPool`（旧句柄拒绝 + 溢出计数）；
-  - `ring-buffer.ts`：有界环形队列与按 tick 排序命令队列；
-  - `presentation.ts`：只读快照 `RenderSnapshot`（含 `tierLevel` 驱动里程碑 BGM）、15 种 SDF 形状码、7 种光束/丝带类型码（含 `BEAM_RIBBON`）、通用 `CueEvent` DTO（含 `vfx.float_text` 与专属武器 SFX 提示）。
-- **`packages/engine`**（正交玩法管线与注册表，不导入 `@danmaku/content`）：
-  - `registries.ts`：六轴注册与启动期编译器（字符串 ID 编译为紧凑 `uint16` 索引，热路径零分配）；
-  - `tables.ts`：SoA 预分配热池（`BulletTable`、`EnemyTable`、`BeamTable`、`AnchorTable`，含 `resonanceStacks`、`chainPrevHandle`、`satMask`、`satDurability`、`eliteAffix`）；
-  - `motions.ts`：9 种弹道运动算子（含 `pause_hover`、`boomerang`、`return_player`）+ **11 种怪物移动轨迹**；
-  - `emitters.ts`：8 种和风几何发射器（扇形、多臂双旋、五瓣玫瑰曲线、五角星阵、双翼镜像、平行幕、安全缺口环、彩带流）。
-
-### 2. M1 + M3 · 全 12 系奇观武器 & 8 条跨武器共鸣 & 高光演出
-- **全部 12 把武器**（`packages/content/src/weapons.ts`，均支持进化分支位掩码 `branchMask` 永久共存叠加）：
-  1. **棱镜折射炮**（3 路全叠加：`棱镜万花网` + `聚能棱镜塔阵` + `曙光轨道折射`；击杀目标原地留 0.6s 悬浮棱镜水晶接力反射；所有射线经 `clipRayEndToArena` 与可见区过滤严格不越界）；
-  2. **高压磁暴炮**（3 路全叠加：`磁暴连锁风暴` + `高压线圈阵列`拉电墙 + `超载雷云结界`天雷）；
-  3. **星辉脉冲**（青白交错羽幕 + 贯穿分裂疾矢）；
-  4. **绯红追猎**（弧尾追踪灵符 + 集束子母花瓣 + 击杀连锁殉爆）；
-  5. **苍白奇点**（真实可视引力魔法阵 + 牵引 + 杂兵弹减速 + 白洞终结爆发 + **≥2 奇点自动连结「双星引力潮汐光带」**）；
-  6. **绯樱花舞**（3 阶段玫瑰花瓣变奏 + 漫天樱吹雪 + 绯雪双旋樱）；
-  7. **星屑万华镜**（七彩五角星阵 + 极光星尘流 + **每 5 轮汇聚轰出全屏纵贯「极彩·究极星芒炮」**）；
-  8. **太极灵玉环**（赤白环绕灵玉 + 155px 贴身防线消弹 + 追踪赤白灵符）；
-  9. **月刃回旋**（`弦月影分身` 顶点 360° 银月刀波 + `血月共振` 回收穿过自机赋予 3s 射速 +24% / 伤害 +28% 狂潮）；
-  10. **棱镜烟花**（`分形礼花` 三次分形瀑布绽放 + `时停凝华` 减速星花环）；
-  11. **绝对防壁·圣盾脉冲**（`反击星爆` 贴身消弹转追踪反击星弹 + `共振壁垒` 双环推敌回盾，严格遵守 Boss 出膛 45 tick 免疫消弹）；
-  12. **深渊音叉·共振波**（`交响和弦` 渐宽穿透声波叠层音爆 + `终曲余震` 死亡连锁扩散）。
-- **全部 8 条跨武器共鸣**（`packages/content/src/synergies.ts`）：
-  - `✦ 棱镜雷暴网`、`✦ 樱雪星河`、`✦ 奇点雷暴`、`✦ 灵玉反击阵`、`✦ 坍缩引力井`、`✦ 月华礼花`、`✦ 棱镜天幕`、`✦ 交响黑洞`。
-
-### 3. M2 + 进阶深化 · 18+ 机制怪物生态、随机精英词条与 4 套大 Boss
-- **机制深化**（`packages/content/src/enemies.ts`、`packages/engine/src/world.ts`、`packages/engine/src/director.ts`）：
-  - **蛇行长龙真·断节分裂**：通过 `chainPrevHandle` 首尾跟随，打断中段后，后半截立即晋升为独立新蛇头并提速分裂游走；
-  - **轨道卫士 3 枚实体卫星盾球**：公转渲染 3 枚可见蓝白盾球（`satMask`），可拦截非穿透直射弹并在承受多次拦截后击碎；穿透弹/光束/闪电/AoE 直接绕过；
-  - **精英随机强化词条（每 10 层）**：3 原型 2 阶段精英（硬保底存活 ≥ 10s）登场时确定性随机附加 **迅捷光环 / 双倍坚盾 / 反射立场 / 瞬影突袭** 词条；
-  - **4 大 4 阶段里程碑 Boss（50 / 100 / 150 / 200 层轮换）**：`50层主宰 · 棱镜炽天使`、`百层领主 · 幻月万华主`、`150层霸主 · 星穹时律主`、`200层终主 · 混沌星渊主`，均严格锁血转阶段 + 无敌秘阵宣言 + 硬保底完整演出 ≥ 60s。
-
-### 4. WebGL2 九层渲染、飘字叠加层与动态街机音频
-- **渲染器（`packages/render-webgl`）**：
-  - **Screen Blend 光学混合 + 连续可调弹幕/特效存在感**：己方弹幕存在感（`15%–100%`，默认 `100%`）与光束/特效强度（`25%–100%`，默认 `100%`）在拉满时保留原始全亮璀璨观感；向下拖动时联动平滑降低核心白度（`uCoreMix`）、动态压低高密度墨水预算（`inkScale`）与拖尾/辉光强度，自由切换“满屏炫技”与“低干扰清爽”风格；
-  - **L6.5 怪物双通道透显**：在玩家弹幕与特效之后再以可调 `30%–80%`（默认 `48%`）叠加绘制带暗描边的清晰怪物层，即使满弹幕叠白也能清楚看清怪物轮廓；敌弹（L7）与自机（L8）永居顶层；
-  - **GPU 弯曲渐变丝带拖尾（`BEAM_RIBBON`）** + **可开关选择性辉光（`uBloomBoost`）** + **L4 光束层 `gl.SCISSOR_TEST` 战区硬裁剪**（杜绝射线越界溢到侧翼）；
-  - **画质档位（低/中/高）** 自适应调节粒子预算、丝带段数与闪电副弧数；支持 **常显判定点**。
-- **合并伤害飘字（`apps/web/src/floating-text.ts`）**：64 槽位池化 Canvas2D 叠加层，展示大额受击、音爆、星芒巨炮、秘阵破阶、蛇龙断节与精英词条（设置页一键开关）。
-- **街机 WebAudio 合成器（`packages/audio/src/audio-engine.ts`）**：
-  - 12 种程序化街机 SFX（含 `sfx.slash_sweep` 月刃风切、`sfx.burst_chime` 烟花脆爆、`sfx.resonance_ping` 深渊音叉谐振音爆）；
-  - 常规推进 / Boss 战双曲自动切换 + 暂停 680Hz 低通滤镜 + **随 50 / 100 / 150+ 层里程碑自动叠加高八度 16 分音符琶音与五度和声副旋律**。
-
-### 5. M3 + M4 · 增量双速闭环、本地存档、UI 减负与触控精修
-- **双指数同步与双速验证**：敌人 EHP 与 GP 同步锁定 `1.16^d`；加入 **无伤连胜惯性（Momentum，最高 10 层 / -30% 推进需求）** 与 **极险擦弹 + 380px 贴脸提速**；双 Bot 基准实测纯挂机稳定破 Depth 50 Boss，主动 Shift 擦弹 + 贴脸构筑整体快 `1.70×–1.73×`（常规层快 `~2.0×`）。
-- **本地存档与继续游戏（`localStorage`）**：`exportSaveState()` / `importSaveState()` 序列化无尽深度、BigNum GP、12 武器等级与 `branchMask`、进化 Buff/充能、里程碑倍率、连胜、战绩与徽记，每 15 秒 / 进化 / 破层自动存档，标题页自动提供「继续上次无尽进度」。
-- **UI 减负与正反馈（`apps/web`）**：
-  - 左翼新增 **武器分类快捷筛选（全部 / 招牌 / 绮梦 / 经典）** 与 **无尽自动投资简报 + 攒钱进度条**；
-  - 右侧栏精简为核心战况 + 8 共鸣，新增统一 **「📊 战绩与武器 DPS 占比 / 🧪 刷怪实验室 / ⚙ 音效·画质·触控设置」** 三标签轻弹窗；
-  - 支持 **进化处理三态（弹窗 / 自动托管 / 手动）** 防挂机卡弹窗、**拖拽/触控灵敏度滑块（`0.6×–2.0×`）** 与移动端 `env(safe-area-inset-*)` 安全区适配；
-  - 热路径零 GC `activeEnemy` 紧凑缓存 + 垂直 AABB 早筛，12 武器 Lv30 极限压测 p99 `< 16.67ms`。
+### 5. 实机验收清零的 4 个体验 Bug
+1. **Shift 模式判定红点与魔法阵不同心**：清零 `pixel-roster.json` / `rebuild-roster.py` / `renderer.ts` 历史遗留 `visualOffsetY: -0.18`，实现角色中心 = 外圈法阵 = Shift 擦弹圈 = 判定红点严格同心。
+2. **画廊 8 帧动图闪烁**：将 `.sheet-anim-box` 从百分比位移（`-400%` 导致 3/4 帧空白）改为精确像素锁帧（`background-size: 256px 128px` + `0px → -256px`、`steps(4, end)`）并加 `dataset.bgUrl` 脏检查。
+3. **DEV 模式档案「🎯 单练」点击失效**：为 `renderArchiveTab` 增加符卡列表脏检查指纹 `lastSpellArchiveRenderKey` + 容器事件委托，杜绝 `100ms` HUD 刷新中途销毁按钮吞点击。
+4. **对话框 & Cut-in 角色光晕硬边穿帮**：给 `mask-image` 立绘容器增加 `26px` / `14px` 内边距留白，并将 `drop-shadow` 收敛至 `8px` 柔和光晕，彻底消除遮罩盒切边。
 
 ---
 
-## 四、后续可选远期扩展（本轮明确延后，按需开启）
+## 三、核心文件索引
 
-以下 3 项已在上一轮确认暂不做，后续有需要时可直接按架构预留接口接入：
-1. **存档管理增强**：导出/导入 Base64 存档码、手动清空存档二次确认弹窗。
-2. **离线挂机收益结算**：基于 `savedAtMs` 与当前安全层产出估算离线 GP 收益弹窗。
-3. **Web Worker 模拟分离**：利用当前 `RenderSnapshot` 单向只读契约将 `GameWorld` 移至 Worker 线程，以备未来冲击 30,000+ 同屏弹幕。
+| 模块 | 关键文件路径 | 职责 |
+| :--- | :--- | :--- |
+| **设计总纲** | `docs/08-three-pillar-game-spec.md`、`docs/09-phase4-spec.md`、`DESIGN.md`、`东方玩法机制.md` | 三板块规范、Phase 4 全景路线图与角色/Boss 排班 |
+| **只读契约** | `packages/core/src/presentation.ts` | `RenderSnapshot`（严禁出现领域词） |
+| **角色与内容** | `packages/content/src/characters.ts`、`bullets.ts`、`enemies.ts`、`weapons.ts`、`synergies.ts` | 18 自机统一档案、5 种 Boss 新弹幕原语、12 武器分层（7 副武 + 5 进阶） |
+| **东方与 Extra** | `packages/engine/src/touhou-mode.ts`、`touhou-director.ts` | 4 档结构难度、6 面 18 符卡 + Extra 7 面 8 符卡、多轨弹幕与 Boss 位移、彩蛋对话、54 槽位映射 |
+| **主模拟世界** | `packages/engine/src/world.ts`、`combat-collision.ts`、`motions.ts`、`tables.ts`、`snapshot-publisher.ts`、`pickups.ts`、`prestige.ts` | 战斗主循环、反弹/旋瓣运动、预警激光碰撞与擦弹、符卡开场护甲、54 槽位快照打包、存档与遥测 |
+| **WebGL2 渲染** | `packages/render-webgl/src/renderer.ts`、`shaders.ts`、`pixel-roster.ts`、`seeker-trails.ts` | 3 阶单位视觉权重、同心 Shift 判定点、浅色受击微光、奖励徽章 SDF、54 套 8 帧动态表渲染 |
+| **程序化音频** | `packages/audio/src/audio-engine.ts` | 18 种街机 SFX、4 档动态 BGM、16 复音限流与切后台挂起 |
+| **Web 交互壳** | `apps/web/index.html`、`src/main.ts`、`src/styles.css`、`src/input.ts` | 主大厅、Dev/Release 严格隔离、Extra 7 面与 26 符卡单练、Bomb/Boss 双向 Cut-in、8 帧无闪烁画廊 |
+| **自动化测试** | `packages/*/tests/*.test.ts`（共 **13 文件 / 64 用例**） | 含 `phase4a`、`phase4b`、`phase4c-finale-and-balance.test.ts` 完整回归与数值平衡门禁 |
 
 ---
 
-## 五、接手开发的关键避坑指南
+## 四、后续可选演进方向（Phase 4 已全面收官）
 
-1. **WebGL2 `float32` 颜色解包陷阱**：
-   - `0xffffff`（`16777215`）在 GLSL `float32` 中做 `floor(packed + 0.5)` 会向上舍入到 `16777216` 导致变黑；**必须保持 `shaders.ts` 中 `clamp(floor(packed), 0.0, 16777215.0)` 写法，严禁加 `+ 0.5`**。
-2. **GLSL `smoothstep` 参数顺序**：
-   - 严禁写 `smoothstep(hi, lo, x)`（D3D11/ANGLE 未定义），一律写 `1.0 - smoothstep(lo, hi, x)`。
-3. **防白屏过曝混合模式**：
-   - 光束/丝带层、弹幕层、VFX 层统一使用 **Screen Blend（`gl.ONE, gl.ONE_MINUS_SRC_COLOR`）+ 预乘 RGB**，不要退回纯 Additive。
-4. **防射线越界铁律**：
-   - `beams-and-payloads.ts` 中 `findNearestUnvisitedEnemies` 必须过滤屏外敌机，所有自由角度散射射线必须走 `clipRayEndToArena`，同时保留 `renderer.ts` L4 的 `gl.SCISSOR_TEST` 战区硬裁剪。
-5. **防 UI 吞点击铁律**：
-   - `apps/web/src/main.ts` 武器与共鸣列表仅启动挂载一次（`weaponRefs` / `synergyRefs`），运行期只原地更新 `textContent` / `classList`；统计弹窗内 DOM 仅在弹窗打开时更新。
-6. **Boss 弹幕不可远距堵脸消弹**：
-   - 任何带消弹能力的武器仅限自机近身圈调用 `clearHostileBullets(x, y, radius, false)`，保护出膛 45 tick 内的 `BFLAG_BOSS_BULLET`。
-7. **WebGL2 透明精灵 UV 朝向陷阱**：
-   - 竞技场坐标 `+Y` 向下，纹理上传 `UNPACK_FLIP_Y_WEBGL` 默认为 `0`（图顶在 `v=0`），`SPRITE_VERT` 中 `vUv.y` 必须为 `aQuad.y * 0.5 + 0.5`，切勿反写成 `0.5 - aQuad.y * 0.5`。
-8. **门禁回归命令**：
-   - 每次改动后运行 `pnpm check:boundaries`、`pnpm typecheck`、`pnpm test`、`pnpm build` 验证边界、确定性、性能与打包零退化。
+Phase 0 ~ Phase 4C 全部规格目标已 100% 落地且五道门禁全绿。如后续有发布后扩展需求，可从以下方向继续演进：
+1. **实机体验与手感微调**：在 `pnpm dev` 与 `pnpm preview`（发布版锁定态）下体验全 18 自机手感、Extra 7 面 BGM 与多结局结算弹窗，按主观体感微调单张符卡安全缝或台词节奏。
+2. **线上部署与版本发布**：使用 `apps/web/dist` 部署静态站点，补充版本号与更新日志。
+
+---
+
+## 五、接手开发关键避坑指南
+
+1. **Vite 工作区模块缓存**：`apps/web/vite.config.ts` 必须保留 `optimizeDeps.exclude`（排除全部 `@danmaku/*`）及 `server.fs.allow`。
+2. **`packages/core` 零领域词铁律**：`tools/check-boundaries.mjs` 会拦截领域词，所有快照/槽位/Cue 命名保持通用化（54 精灵槽位用纯数字 `100..117 / 200..217 / 300..317` 传递）。
+3. **Shift 居中与精灵锚点铁律**：80×80 像素精灵与 4×2 动图产线已全部严格居中，**禁止重新给 `pixel-roster.json` / `rebuild-roster.py` 加非零 `visualOffsetY`**，否则 Shift 判定红点与魔法阵会再次错位。
+4. **画廊 CSS 帧动画铁律**：`.sheet-anim-box` 必须使用像素位移（`background-size: 256px 128px`，`0px → -256px`），严禁改回 `-400%` 百分比位移；更新背景图前必须做 `dataset.bgUrl` 脏检查。
+5. **弹窗 100ms 轮询防吞点击铁律**：`updateHud` 每 100ms 刷新一次打开中的面板，任何包含可点击按钮的列表（如符卡收集册）必须加**渲染指纹脏检查 + 事件委托**，禁止无条件 `innerHTML = ''`。
+6. **`mask-image` 立绘光晕留白铁律**：带 `mask-image` 的立绘容器必须留足大于 `2 × drop-shadow` 半径的 `padding`（当前 `26px` 配 `8px` 光晕），避免光晕触碰遮罩盒切出硬矩形。
+7. **发布版隔离铁律**：新增任何调试/作弊/跳过/单练入口，必须在 `body[data-release-locked="1"]` 隐藏并在 JS 入口加 `if (!devUnlockActive) return;` 硬拦截。
+8. **奖励令牌 `SDF_FRAG` 与 WebGL2 铁律**：`vExtra >= 9.5`（`10..16`）为正向奖励令牌专用；颜色解包用 `clamp(floor(packed), 0.0, 16777215.0)`；GLSL 禁用 `smoothstep(hi, lo, x)`；受击白闪保持浅度（~14%）。
+9. **门禁回归**：每次改动后执行 `pnpm check:boundaries`、`pnpm check:assets`、`pnpm typecheck`、`pnpm test`、`pnpm build` 确认五道全绿。

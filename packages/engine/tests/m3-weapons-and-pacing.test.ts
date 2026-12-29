@@ -163,7 +163,11 @@ describe('M3 Complete 12-Weapon Roster, 8 Synergies, Momentum & Dual-Bot Pacing'
     const tel = world.getHudTelemetry();
     expect(world.paused).toBe(false);
     expect(world.depth).toBeGreaterThanOrEqual(8);
-    expect(tel.weapons.filter((w) => w.owned).length).toBeGreaterThanOrEqual(4);
+    // Incremental v3: 1 Character Signature Main Weapon + up to 3 Sub-Weapons before Depth 50 Boss!
+    expect(tel.characterSignature.level).toBeGreaterThanOrEqual(2);
+    expect(tel.subWeaponsEquipped).toBeGreaterThanOrEqual(2);
+    expect(tel.subWeaponsEquipped).toBeLessThanOrEqual(3);
+    expect(tel.ascendedWeaponsEquipped).toBe(0);
     expect(Number.isFinite(world.gp.m)).toBe(true);
     expect(Number.isFinite(world.totalDamage.m)).toBe(true);
   }, 20_000);

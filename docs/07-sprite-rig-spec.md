@@ -1,6 +1,7 @@
 # 07 — 角色多部件挂点与 2D 轻量微动效规格（Sprite Rig Spec）
 
 > **契约文件**：`apps/web/public/assets/sprites/rig-manifest.json`（`schemaVersion: 1`）  
+> **全员像素精灵清单**：`apps/web/public/assets/sprites/pixel-roster.json`（`schemaVersion: 3`，18 角色 × Q 版 / 少女版 / 成女版，原图与本地索引见 `assets-src/characters/README.md`）  
 > **适用范围**：`packages/render-webgl` 表现层扩展与美术分件图集（Texture Atlas）规范  
 > **架构约束**：`packages/core` 继续保持 **零业务领域词**，仅通过 `SPRITE_AVATAR_A (1)` / `SPRITE_MAJOR_A (2)` 等中性槽位 ID 通信；`packages/render-webgl` 不引入任何外部物理引擎或 `@danmaku/engine` / `@danmaku/content` 依赖。
 

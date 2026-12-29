@@ -5,6 +5,7 @@ import {
   type CompiledCatalog,
 } from '@danmaku/engine';
 import { registerBulletRecipes } from './bullets';
+import { registerCharacters } from './characters';
 import { registerEnemies } from './enemies';
 import { registerSynergies } from './synergies';
 import { registerVisualCatalog } from './visuals';
@@ -22,7 +23,8 @@ export function buildDefaultCatalog(): CompiledCatalog {
   registerWeapons(registry);
   registerSynergies(registry);
   registerEnemies(registry);
+  registerCharacters(registry);
   return registry.compile();
 }
 
-export { registerVisualCatalog, registerBulletRecipes, registerWeapons, registerSynergies, registerEnemies };
+export { registerVisualCatalog, registerBulletRecipes, registerWeapons, registerSynergies, registerEnemies, registerCharacters };

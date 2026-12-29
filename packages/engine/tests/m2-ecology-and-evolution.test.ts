@@ -144,6 +144,8 @@ describe('M2 Enemy Ecology, 5-Beat Director, Evolution 3-Choice & AFK Endless', 
     const cat = buildDefaultCatalog();
     const world = new GameWorld(cat, { seed: 606, mode: 'arcade' });
     world.reset('arcade');
+    // Equip a 2nd sub-weapon so there are multiple un-unlocked evolution branches to stack!
+    world.unlockWeaponBranch('weapon.crimson_seeker', 0, false);
 
     // Repeatedly grant & pick evolution choices — verify branch bits ONLY grow monotonically and never repeat!
     const pickedBranchIds = new Set<string>();

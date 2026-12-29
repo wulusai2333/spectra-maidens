@@ -21,9 +21,11 @@ import {
   type RenderSnapshot,
 } from '@danmaku/core';
 import { BEAM_FRAG, BEAM_VERT, BG_FRAG, BG_VERT, SDF_FRAG, SDF_VERT, SPRITE_FRAG, SPRITE_VERT } from './shaders';
+import { SeekerTrailBuffer, seekerTrailSegmentCount } from './seeker-trails';
 import {
   parseRigManifest,
   RigRuntimePool,
+  type RigBaseMetrics,
   type RigDefinition,
   type RigManifest,
   type RigReactionFlags,
@@ -77,6 +79,30 @@ function boltRand(seed: number, step: number): number {
   return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
 }
 
+interface SpriteTrailSample {
+  x: number;
+  y: number;
+  halfW: number;
+  halfH: number;
+  rotation: number;
+  uvX: number;
+  uvY: number;
+  uvW: number;
+  uvH: number;
+  timeSec: number;
+}
+
+interface SpriteAnimState {
+  bankLevel: number;
+  bankDir: -1 | 0 | 1;
+  animTime: number;
+  lastSeenSec: number;
+  lastX?: number;
+  smoothVx?: number;
+}
+
+const MAX_TRAIL_SAMPLES = 12;
+
 /**
  * 9-Layer WebGL2 Instanced SDF + Cascading Prism Beam + High-Voltage Fractal Lightning Renderer.
  * Strictly read-only: never mutates simulation state.
@@ -91,15 +117,22 @@ export class WebGLDanmakuRenderer {
 
   private readonly emptyVao: WebGLVertexArrayObject;
   private readonly sdfVao: WebGLVertexArrayObject;
+  private readonly sdfQuadBuf: WebGLBuffer;
   private readonly sdfInstanceBuf: WebGLBuffer;
   private readonly beamVao: WebGLVertexArrayObject;
   private readonly beamVertexBuf: WebGLBuffer;
   private readonly spriteVao: WebGLVertexArrayObject;
+  private readonly spriteQuadBuf: WebGLBuffer;
+  private contextLost = false;
   private readonly spriteTextures = new Map<number, { tex: WebGLTexture; aspect: number }>();
+  private readonly spriteLoadGen = new Map<number, number>();
+  private readonly slotMetricsOverrides = new Map<number, Partial<RigBaseMetrics>>();
   private readonly rigAtlasTextures = new Map<number, { tex: WebGLTexture; width: number; height: number }>();
   private readonly rigDefs = new Map<number, RigDefinition>();
   private rigManifest: RigManifest | null = null;
   private readonly rigPool = new RigRuntimePool();
+  private readonly spriteTrails = new Map<string, SpriteTrailSample[]>();
+  private readonly spriteAnims = new Map<string, SpriteAnimState>();
   private readonly unitSlotCounts = new Map<number, number>();
   private lastRenderSnapTimeSec = -1;
   private majorPhaseBreakUntilSec = -1;
@@ -107,9 +140,11 @@ export class WebGLDanmakuRenderer {
   private beamFloatCursor = 0;
 
   private readonly vfxPool = new VfxPool(2400);
+  private readonly seekerTrails = new SeekerTrailBuffer();
   private readonly vfxLayer: InstanceLayerBuffer = createInstanceLayer(2400);
   private readonly playerLayer: InstanceLayerBuffer = createInstanceLayer(16);
   private readonly playerOverlayLayer: InstanceLayerBuffer = createInstanceLayer(8);
+  private readonly bossSigilLayer: InstanceLayerBuffer = createInstanceLayer(128);
   private readonly sdfUnitsLayer: InstanceLayerBuffer = createInstanceLayer(1024);
   private readonly ringOverlayLayer: InstanceLayerBuffer = createInstanceLayer(256);
 
@@ -120,6 +155,7 @@ export class WebGLDanmakuRenderer {
   alwaysShowHitbox = false;
   bloomEnabled = true;
   useLineArtSprites = true;
+  afterimagesEnabled = true;
   spriteBackdropOpacity = 1.0; // 1.0 = full authored frosted/translucent silhouette; 0.0 = hollow wireframe test
   qualityTier: 'low' | 'medium' | 'high' = 'high';
 
@@ -187,6 +223,7 @@ export class WebGLDanmakuRenderer {
       uShock: gl.getUniformLocation(this.spriteProg, 'uShock'),
       uBloomBoost: gl.getUniformLocation(this.spriteProg, 'uBloomBoost'),
       uTime: gl.getUniformLocation(this.spriteProg, 'uTime'),
+      uTint: gl.getUniformLocation(this.spriteProg, 'uTint'),
     };
 
     // Empty VAO for full-screen triangle strip
@@ -195,8 +232,8 @@ export class WebGLDanmakuRenderer {
     // Instanced SDF VAO
     this.sdfVao = gl.createVertexArray()!;
     gl.bindVertexArray(this.sdfVao);
-    const quadBuf = gl.createBuffer()!;
-    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+    this.sdfQuadBuf = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.sdfQuadBuf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
@@ -232,13 +269,20 @@ export class WebGLDanmakuRenderer {
     // Textured Line-Art Sprite Quad VAO
     this.spriteVao = gl.createVertexArray()!;
     gl.bindVertexArray(this.spriteVao);
-    const sQuadBuf = gl.createBuffer()!;
-    gl.bindBuffer(gl.ARRAY_BUFFER, sQuadBuf);
+    this.spriteQuadBuf = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.spriteQuadBuf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
     gl.bindVertexArray(null);
+    this.canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      this.contextLost = true;
+    });
+    this.canvas.addEventListener('webglcontextrestored', () => {
+      this.contextLost = false;
+    });
     this.viewport = computeViewport(window.innerWidth, window.innerHeight, window.devicePixelRatio);
     this.resize(window.innerWidth, window.innerHeight, window.devicePixelRatio);
   }
@@ -257,38 +301,55 @@ export class WebGLDanmakuRenderer {
 
   clearVfx(): void {
     this.vfxPool.clear();
+    this.seekerTrails.reset();
     this.rigPool.clear();
+    this.spriteTrails.clear();
+    this.spriteAnims.clear();
     this.lastRenderSnapTimeSec = -1;
     this.majorPhaseBreakUntilSec = -1;
   }
 
-  private uploadImageTexture(img: HTMLImageElement): WebGLTexture | null {
+  private uploadImageTexture(img: HTMLImageElement, forcePixelArt?: boolean): WebGLTexture | null {
     const gl = this.gl;
     const tex = gl.createTexture();
     if (!tex) return null;
+    const isPixelArt = forcePixelArt ?? (img.naturalWidth > 0 && img.naturalWidth <= 128 && img.naturalHeight <= 128);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.generateMipmap(gl.TEXTURE_2D);
+    if (isPixelArt) {
+      // Crisp NEAREST pixel-art filtering: zero bilinear blur & zero mipmap washout!
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    } else {
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.generateMipmap(gl.TEXTURE_2D);
+    }
     gl.bindTexture(gl.TEXTURE_2D, null);
     return tex;
   }
 
   /**
-   * Registers and uploads a transparent PNG/SVG sprite texture for a sprite slot ID.
+   * Registers and uploads a transparent PNG/SVG/WebP sprite texture for a sprite slot ID.
+   * Includes generation tracking so rapid character swaps never overwrite newer selections.
    * Graceful fallback: until loaded (or if missing), the slot renders via procedural SDF.
    */
-  loadSpriteTexture(slotId: number, url: string): Promise<boolean> {
+  loadSpriteTexture(slotId: number, url: string, pixelArt?: boolean): Promise<boolean> {
+    const gen = (this.spriteLoadGen.get(slotId) ?? 0) + 1;
+    this.spriteLoadGen.set(slotId, gen);
     return new Promise((resolve) => {
       const img = new Image();
       img.crossOrigin = 'anonymous';
       img.onload = () => {
-        const tex = this.uploadImageTexture(img);
+        if (this.spriteLoadGen.get(slotId) !== gen) {
+          resolve(false);
+          return;
+        }
+        const tex = this.uploadImageTexture(img, pixelArt);
         if (!tex) {
           resolve(false);
           return;
@@ -302,6 +363,50 @@ export class WebGLDanmakuRenderer {
       img.onerror = () => resolve(false);
       img.src = url;
     });
+  }
+
+  /**
+   * Applies runtime presentation overrides (dual anchors, afterimage tint, magic circle colors)
+   * for a sprite slot without mutating `rig-manifest.json` or core simulation state.
+   */
+  setSlotMetricsOverride(slotId: number, metrics: Partial<RigBaseMetrics> | null): void {
+    if (metrics === null) {
+      this.slotMetricsOverrides.delete(slotId);
+    } else {
+      this.slotMetricsOverrides.set(slotId, { ...metrics });
+    }
+    this.clearTrailsForSlot(slotId);
+  }
+
+  /**
+   * Convenience helper to hot-swap both a slot's sprite texture and its visual metrics in one call.
+   */
+  applySlotAppearance(slotId: number, spriteUrl: string, metrics?: Partial<RigBaseMetrics>): Promise<boolean> {
+    if (metrics) {
+      this.setSlotMetricsOverride(slotId, metrics);
+    }
+    return this.loadSpriteTexture(slotId, spriteUrl, metrics?.pixelArt ?? true);
+  }
+
+  getEffectiveBaseMetrics(slotId: number): RigBaseMetrics | undefined {
+    const rigMetrics = this.rigDefs.get(slotId)?.baseMetrics;
+    const override = this.slotMetricsOverrides.get(slotId);
+    if (!rigMetrics && !override) return undefined;
+    if (!override) return rigMetrics;
+    if (!rigMetrics) return override;
+    return { ...rigMetrics, ...override };
+  }
+
+  private clearTrailsForSlot(slotId: number): void {
+    if (slotId === 1) {
+      this.spriteTrails.delete('avatar');
+    }
+    const prefix = `unit:${slotId}:`;
+    for (const key of Array.from(this.spriteTrails.keys())) {
+      if (key.startsWith(prefix)) {
+        this.spriteTrails.delete(key);
+      }
+    }
   }
 
   /**
@@ -354,8 +459,8 @@ export class WebGLDanmakuRenderer {
         if (rig.renderMode !== 'fallback_only' && rig.atlasTexture.length > 0) {
           tasks.push(this.loadRigAtlasTexture(rig.slotId, rig.atlasTexture));
         }
-        if (rig.fallbackTexture.length > 0 && !this.spriteTextures.has(rig.slotId)) {
-          tasks.push(this.loadSpriteTexture(rig.slotId, rig.fallbackTexture));
+        if (rig.fallbackTexture.length > 0 && !this.spriteTextures.has(rig.slotId) && !this.spriteLoadGen.has(rig.slotId)) {
+          tasks.push(this.loadSpriteTexture(rig.slotId, rig.fallbackTexture, rig.baseMetrics.pixelArt));
         }
       }
 
@@ -383,12 +488,16 @@ export class WebGLDanmakuRenderer {
   }
 
   render(snap: RenderSnapshot, dtSec: number): void {
+    if (this.contextLost) return;
     const gl = this.gl;
     const vp = this.viewport;
 
-    // Reset presentation-only rig springs if simulation time jumped backwards (mode switch / world reset)
+    // Reset presentation-only rig springs & trails if simulation time jumped backwards (mode switch / world reset)
     if (this.lastRenderSnapTimeSec >= 0 && snap.timeSec < this.lastRenderSnapTimeSec - 1e-4) {
+      this.seekerTrails.reset();
       this.rigPool.clear();
+      this.spriteTrails.clear();
+      this.spriteAnims.clear();
       this.lastRenderSnapTimeSec = -1;
       this.majorPhaseBreakUntilSec = -1;
     }
@@ -451,38 +560,72 @@ export class WebGLDanmakuRenderer {
     this.drawSdfLayer(snap.groundSigils, 0.85, true);
 
     // ---- L3: Enemies Base Pass (Normal Blend — full body under wrapping FX!) ----
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     const hasUnitSprites = this.partitionUnitSprites(snap.units);
+    if (hasUnitSprites) {
+      this.packUnitMagicCircles(snap);
+      if (this.bossSigilLayer.count > 0) {
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR);
+        this.drawSdfLayer(this.bossSigilLayer, 0.72, true);
+      }
+    }
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     this.drawSdfLayer(hasUnitSprites ? this.sdfUnitsLayer : snap.units, 1.0, false);
     if (hasUnitSprites) {
       this.drawUnitSprites(snap, rigDt, 1.0, shakeX, shakeY, true);
     }
 
-    // ---- L4: Dedicated Cascading Prism Lasers, Fractal Lightning & Tapered Ribbons (Direct Screen Blend!) ----
+    // ---- L4: Dedicated Cascading Prism Lasers, Fractal Lightning & Tapered Ribbons ----
+    this.seekerTrails.sync(rigDt, snap.alliedProjectiles);
     this.buildAndDrawBeams(snap, shakeX, shakeY);
 
-    // ---- L5: Player Astral Danmaku (Direct Screen Blend — 100% = original full dazzling vibrancy; lower = smoothly subdued!) ----
+    // ---- L5: Player Astral Danmaku (Premultiplied Normal Blend — Crisp Symmetrical Jewels, Restrained Bloom!) ----
+    gl.useProgram(this.sdfProg);
+    gl.uniform2f(this.sdfU.uResolution!, vp.cssWidth, vp.cssHeight);
+    gl.uniform2f(this.sdfU.uArenaOffset!, vp.arenaOffsetX, vp.arenaOffsetY);
+    gl.uniform1f(this.sdfU.uScale!, vp.scale);
+    gl.uniform2f(this.sdfU.uShake!, shakeX, shakeY);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+    const pbCount = snap.alliedProjectiles.count;
+    const op = Math.max(0.15, Math.min(1.0, this.playerBulletOpacity));
+    const opNorm = (op - 0.15) / 0.85; // 0..1
+    const inkFloor = 0.24 + 0.44 * opNorm;
+    const inkCeiling = 0.40 + 0.52 * opNorm;
+    const inkScale = pbCount <= 220
+      ? inkCeiling
+      : Math.max(inkFloor, inkCeiling - Math.log10(pbCount / 220) * (0.34 - 0.08 * opNorm));
+    const bulletAlpha = inkScale * Math.pow(op, 1.12);
+    // Keep player bullet bloom intentionally gentle so shapes stay razor-crisp and never wash out the screen
+    this.drawSdfLayer(snap.alliedProjectiles, bulletAlpha, true, opNorm, 0.28 * opNorm);
+
+    // ---- L5.5: Touhou-Standard Player Body Layer (ABOVE own shots so avatar stays crisp, STRICTLY BELOW hostile bullets!) ----
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    this.drawSdfLayer(snap.orbitals, 1.0, false);
+    const useAvatarSprite = this.hasActiveSprite(snap.avatar.spriteId);
+    this.packPlayerShip(snap, useAvatarSprite);
+    this.drawSdfLayer(this.playerLayer, 1.0, false);
+    if (useAvatarSprite) {
+      this.drawAvatarSprite(snap, rigDt, shakeX, shakeY);
+    }
+
+    // ---- L5.5: Shared Pickups & Top Point-of-Collection (PoC) Line ----
+    if (snap.pickups && snap.pickups.count > 0) {
+      gl.useProgram(this.sdfProg);
+      gl.uniform2f(this.sdfU.uResolution!, vp.cssWidth, vp.cssHeight);
+      gl.uniform2f(this.sdfU.uArenaOffset!, vp.arenaOffsetX, vp.arenaOffsetY);
+      gl.uniform1f(this.sdfU.uScale!, vp.scale);
+      gl.uniform2f(this.sdfU.uShake!, shakeX, shakeY);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      this.drawSdfLayer(snap.pickups, 1.0, false);
+    }
+
+    // ---- L6: Combat VFX Particles & Shock Rings (Direct Screen Blend, scaled by fxIntensity) ----
     gl.useProgram(this.sdfProg);
     gl.uniform2f(this.sdfU.uResolution!, vp.cssWidth, vp.cssHeight);
     gl.uniform2f(this.sdfU.uArenaOffset!, vp.arenaOffsetX, vp.arenaOffsetY);
     gl.uniform1f(this.sdfU.uScale!, vp.scale);
     gl.uniform2f(this.sdfU.uShake!, shakeX, shakeY);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR);
-
-    const pbCount = snap.alliedProjectiles.count;
-    const op = Math.max(0.15, Math.min(1.0, this.playerBulletOpacity));
-    // Smooth perceptual curve: at op=1.0 -> full original inkScale (0.58..1.0) & hot core (1.0);
-    // as op decreases -> tighter ink floor (down to 0.16), softer core tint, lower presence!
-    const opNorm = (op - 0.15) / 0.85; // 0..1
-    const inkFloor = 0.16 + 0.42 * opNorm;
-    const inkCeiling = 0.35 + 0.65 * opNorm;
-    const inkScale = pbCount <= 220
-      ? inkCeiling
-      : Math.max(inkFloor, inkCeiling - Math.log10(pbCount / 220) * (0.48 - 0.12 * opNorm));
-    const bulletAlpha = inkScale * Math.pow(op, 1.25);
-    this.drawSdfLayer(snap.alliedProjectiles, bulletAlpha, true, opNorm);
-
-    // ---- L6: Combat VFX Particles & Shock Rings (Direct Screen Blend, scaled by fxIntensity) ----
     const fx = Math.max(0.25, Math.min(1.0, this.fxIntensity));
     const fxNorm = (fx - 0.25) / 0.75;
     this.drawSdfLayer(this.vfxLayer, 0.88 * Math.pow(fx, 1.3), true, fxNorm);
@@ -502,36 +645,41 @@ export class WebGLDanmakuRenderer {
       }
     }
 
-    // ---- L7: Hostile Enemy Danmaku (High-Contrast Normal Blend — ALWAYS Readable Above Everything!) ----
+    // ---- L7: Hostile Enemy Danmaku (High-Contrast Normal Blend — ALWAYS ABOVE Player Sprite & Own Shots!) ----
     this.drawSdfLayer(snap.hostileProjectiles, 1.0, false);
 
-    // ---- L8: Player Ship (Textured Line-Art Sprite or SDF Fallback), Orbitals & Shift Focus Hitbox Core ----
-    this.drawSdfLayer(snap.orbitals, 1.0, false);
-    const useAvatarSprite = this.hasActiveSprite(snap.avatar.spriteId);
-    this.packPlayerShip(snap, useAvatarSprite);
-    this.drawSdfLayer(this.playerLayer, 1.0, false);
-    if (useAvatarSprite) {
-      this.drawAvatarSprite(snap, rigDt, shakeX, shakeY);
-      if (this.playerOverlayLayer.count > 0) {
-        gl.useProgram(this.sdfProg);
-        gl.uniform2f(this.sdfU.uResolution!, vp.cssWidth, vp.cssHeight);
-        gl.uniform2f(this.sdfU.uArenaOffset!, vp.arenaOffsetX, vp.arenaOffsetY);
-        gl.uniform1f(this.sdfU.uScale!, vp.scale);
-        gl.uniform2f(this.sdfU.uShake!, shakeX, shakeY);
-        this.drawSdfLayer(this.playerOverlayLayer, 1.0, false);
-      }
+    // ---- L8: Shift Focus Pinpoint Hitbox Core & Graze Ring (ALWAYS Topmost — Even Above Dense Hostile Bullets!) ----
+    if (this.playerOverlayLayer.count > 0) {
+      this.drawSdfLayer(this.playerOverlayLayer, 1.0, false);
     }
 
-    // Reclaim spring states for entities absent for > 1.0s
+    // Reclaim spring, animation & trail states for entities absent for > 1.0s
     this.rigPool.prune(snap.timeSec, 1.0);
+    for (const [key, samples] of this.spriteTrails.entries()) {
+      const last = samples[samples.length - 1];
+      if (!last || snap.timeSec - last.timeSec > 1.0) {
+        this.spriteTrails.delete(key);
+      }
+    }
+    for (const [key, st] of this.spriteAnims.entries()) {
+      if (snap.timeSec - st.lastSeenSec > 1.0) {
+        this.spriteAnims.delete(key);
+      }
+    }
   }
 
-  private drawSdfLayer(layer: InstanceLayerBuffer, alphaScale: number, premultiply: boolean, coreMix = 1.0): void {
+  private drawSdfLayer(
+    layer: InstanceLayerBuffer,
+    alphaScale: number,
+    premultiply: boolean,
+    coreMix = 1.0,
+    bloomScale = coreMix,
+  ): void {
     if (layer.count <= 0) return;
     const gl = this.gl;
     gl.uniform1f(this.sdfU.uAlphaScale!, alphaScale);
     gl.uniform1f(this.sdfU.uPremultiply!, premultiply ? 1.0 : 0.0);
-    gl.uniform1f(this.sdfU.uBloomBoost!, this.bloomEnabled && premultiply ? coreMix : 0.0);
+    gl.uniform1f(this.sdfU.uBloomBoost!, this.bloomEnabled && premultiply ? bloomScale : 0.0);
     gl.uniform1f(this.sdfU.uCoreMix!, coreMix);
     gl.bindVertexArray(this.sdfVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.sdfInstanceBuf);
@@ -622,6 +770,12 @@ export class WebGLDanmakuRenderer {
       }
     }
 
+    // Emit real position-history curved ribbons for all active SHAPE_DART homing seekers (ported from danmaku-dod!)
+    if (this.qualityTier !== 'low' && this.seekerTrails.activeTracks > 0) {
+      const bulletScale = Math.pow(Math.max(0.15, Math.min(1.0, this.playerBulletOpacity)), 1.15);
+      this.pushSeekerCurvedTrails(0.64 * bulletScale);
+    }
+
     if (this.beamFloatCursor === 0) return;
 
     const gl = this.gl;
@@ -641,7 +795,7 @@ export class WebGLDanmakuRenderer {
     gl.uniform2f(this.beamU.uArenaOffset!, this.viewport.arenaOffsetX, this.viewport.arenaOffsetY);
     gl.uniform1f(this.beamU.uScale!, this.viewport.scale);
     gl.uniform2f(this.beamU.uShake!, shakeX, shakeY);
-    gl.uniform1f(this.beamU.uBloomBoost!, this.bloomEnabled ? 1.0 : 0.0);
+    gl.uniform1f(this.beamU.uBloomBoost!, this.bloomEnabled ? 0.6 : 0.0);
 
     gl.bindVertexArray(this.beamVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.beamVertexBuf);
@@ -649,6 +803,86 @@ export class WebGLDanmakuRenderer {
     const vertCount = this.beamFloatCursor / BEAM_VERTEX_FLOATS;
     gl.drawArrays(gl.TRIANGLES, 0, vertCount);
     gl.disable(gl.SCISSOR_TEST);
+  }
+
+  /**
+   * Emits continuous mitered curved ribbon trails along each live homing seeker's true flight path.
+   * u = 0 at the missile tail, u = 1 at the oldest wispy tail sample -> silky gap-free taper!
+   */
+  private pushSeekerCurvedTrails(alpha: number): void {
+    const trails = this.seekerTrails;
+    for (let t = 0; t < trails.maxTracks; t++) {
+      if (!trails.isActive(t)) continue;
+      const count = trails.sampleCount(t);
+      const segs = seekerTrailSegmentCount(count);
+      if (segs < 1) continue;
+
+      const coreHex = trails.coreColorAt(t);
+      const rimHex = trails.rimColorAt(t);
+      const halfWidth = trails.headWidthAt(t);
+      const [cr, cg, cb] = unpackRgbNorm(coreHex);
+      const [rr, rg, rb] = unpackRgbNorm(rimHex);
+
+      // Build sampled polyline from newest (head, u=0) backwards to oldest (tail, u=1)
+      const ptCount = segs + 1;
+      let prevLx = 0; let prevLy = 0;
+      let prevRx = 0; let prevRy = 0;
+      let prevU = 0;
+      let hasPrev = false;
+
+      for (let k = 0; k < ptCount; k++) {
+        const idx = Math.round(((ptCount - 1 - k) * (count - 1)) / segs);
+        const cx = trails.sampleXAt(t, idx);
+        const cy = trails.sampleYAt(t, idx);
+
+        // Compute smooth tangent across neighboring polyline vertices
+        const prevIdx = k > 0 ? Math.round(((ptCount - k) * (count - 1)) / segs) : idx;
+        const nextIdx = k + 1 < ptCount ? Math.round(((ptCount - 2 - k) * (count - 1)) / segs) : idx;
+        const tx = trails.sampleXAt(t, nextIdx) - trails.sampleXAt(t, prevIdx);
+        const ty = trails.sampleYAt(t, nextIdx) - trails.sampleYAt(t, prevIdx);
+        const tLen = Math.hypot(tx, ty);
+        if (tLen < 0.01) continue;
+
+        const nx = (-ty / tLen) * halfWidth;
+        const ny = (tx / tLen) * halfWidth;
+        const lx = cx + nx;
+        const ly = cy + ny;
+        const rx = cx - nx;
+        const ry = cy - ny;
+        const u = k / segs;
+
+        if (hasPrev) {
+          if (this.beamFloatCursor + 6 * BEAM_VERTEX_FLOATS > this.beamVerts.length) return;
+          const writeV = (x: number, y: number, uu: number, vv: number) => {
+            const i = this.beamFloatCursor;
+            this.beamVerts[i] = x;
+            this.beamVerts[i + 1] = y;
+            this.beamVerts[i + 2] = uu;
+            this.beamVerts[i + 3] = vv;
+            this.beamVerts[i + 4] = cr;
+            this.beamVerts[i + 5] = cg;
+            this.beamVerts[i + 6] = cb;
+            this.beamVerts[i + 7] = rr;
+            this.beamVerts[i + 8] = rg;
+            this.beamVerts[i + 9] = rb;
+            this.beamVerts[i + 10] = alpha;
+            this.beamVerts[i + 11] = 3.0;
+            this.beamFloatCursor += BEAM_VERTEX_FLOATS;
+          };
+          writeV(prevLx, prevLy, prevU, 1);
+          writeV(prevRx, prevRy, prevU, -1);
+          writeV(lx, ly, u, 1);
+          writeV(prevRx, prevRy, prevU, -1);
+          writeV(rx, ry, u, -1);
+          writeV(lx, ly, u, 1);
+        }
+
+        prevLx = lx; prevLy = ly;
+        prevRx = rx; prevRy = ry;
+        prevU = u;
+        hasPrev = true;
+      }
+    }
   }
 
   private pushRibbonTrail(
@@ -865,6 +1099,8 @@ export class WebGLDanmakuRenderer {
     timeSec: number,
     shakeX: number,
     shakeY: number,
+    tintHex?: number,
+    tintStrength = 0.0,
   ): void {
     const gl = this.gl;
     const vp = this.viewport;
@@ -884,6 +1120,12 @@ export class WebGLDanmakuRenderer {
     gl.uniform1f(this.spriteU.uShock!, shock);
     gl.uniform1f(this.spriteU.uBloomBoost!, this.bloomEnabled ? 1.0 : 0.0);
     gl.uniform1f(this.spriteU.uTime!, timeSec);
+    if (tintHex !== undefined && tintStrength > 0.001) {
+      const [tr, tg, tb] = unpackRgbNorm(tintHex);
+      gl.uniform4f(this.spriteU.uTint!, tr, tg, tb, tintStrength);
+    } else {
+      gl.uniform4f(this.spriteU.uTint!, 0.0, 0.0, 0.0, 0.0);
+    }
   }
 
   private drawSingleSprite(
@@ -899,18 +1141,159 @@ export class WebGLDanmakuRenderer {
     timeSec: number,
     shakeX: number,
     shakeY: number,
+    tintHex?: number,
+    tintStrength = 0.0,
+    uvX = 0.0,
+    uvY = 0.0,
+    uvW = 1.0,
+    uvH = 1.0,
   ): void {
     const entry = this.spriteTextures.get(slotId);
     if (!entry) return;
     const gl = this.gl;
 
-    this.bindSpriteCommonUniforms(entry.tex, alpha, hitFlash, shock, timeSec, shakeX, shakeY);
+    this.bindSpriteCommonUniforms(entry.tex, alpha, hitFlash, shock, timeSec, shakeX, shakeY, tintHex, tintStrength);
     gl.uniform4f(this.spriteU.uRect!, cx, cy, halfW * 2.0, halfH * 2.0);
     gl.uniform2f(this.spriteU.uPivot!, 0.5, 0.5);
-    gl.uniform4f(this.spriteU.uUvRect!, 0.0, 0.0, 1.0, 1.0);
+    gl.uniform4f(this.spriteU.uUvRect!, uvX, uvY, uvW, uvH);
     gl.uniform1f(this.spriteU.uRotation!, rotation);
 
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  /**
+   * Computes UV rectangle (with horizontal mirror via negative uvW) for a 4x2 Touhou sprite sheet.
+   * Row 0: 4-frame idle hover loop; Row 1: 2-frame transition + 2-frame left-banking loop (mirrored for right).
+   */
+  private resolveAvatarSheetUv(
+    entityKey: string,
+    cols: number,
+    rows: number,
+    fps: number,
+    tilt: number,
+    timeSec: number,
+    dtSec: number,
+  ): [number, number, number, number] {
+    if (cols <= 1 && rows <= 1) return [0, 0, 1, 1];
+    let st = this.spriteAnims.get(entityKey);
+    if (!st) {
+      st = { bankLevel: 0, bankDir: 0, animTime: 0, lastSeenSec: timeSec };
+      this.spriteAnims.set(entityKey, st);
+    }
+    const clampedDt = Math.max(0, Math.min(0.05, dtSec));
+    st.animTime += clampedDt;
+    st.lastSeenSec = timeSec;
+
+    const targetDir: -1 | 0 | 1 = tilt < -0.025 ? -1 : tilt > 0.025 ? 1 : 0;
+    if (targetDir !== 0) {
+      if (st.bankDir === 0 || st.bankDir === targetDir) {
+        st.bankDir = targetDir;
+        st.bankLevel = Math.min(3.0, st.bankLevel + clampedDt * 16.0);
+      } else {
+        st.bankLevel = Math.max(0.0, st.bankLevel - clampedDt * 24.0);
+        if (st.bankLevel <= 0.02) st.bankDir = targetDir;
+      }
+    } else {
+      st.bankLevel = Math.max(0.0, st.bankLevel - clampedDt * 18.0);
+      if (st.bankLevel <= 0.02) st.bankDir = 0;
+    }
+
+    let row = 0;
+    let col = Math.floor(st.animTime * fps) % cols;
+    let flipX = false;
+
+    if (rows >= 2 && st.bankLevel >= 0.25) {
+      row = 1;
+      flipX = st.bankDir > 0;
+      if (st.bankLevel < 1.1) {
+        col = 0;
+      } else if (st.bankLevel < 2.0 && cols >= 2) {
+        col = 1;
+      } else if (cols >= 4) {
+        col = 2 + (Math.floor(st.animTime * fps) % 2);
+      } else {
+        col = cols - 1;
+      }
+    }
+
+    const cellW = 1.0 / cols;
+    const cellH = 1.0 / rows;
+    const u0 = col * cellW;
+    const v0 = row * cellH;
+    return flipX ? [u0 + cellW, v0, -cellW, cellH] : [u0, v0, cellW, cellH];
+  }
+
+  /**
+   * Records presentation-only sprite motion trail and renders 2 silky theme-tinted translucent pixel afterimages
+   * behind both the Player and moving Bosses (preserving exact animated frame & mirror orientation!).
+   */
+  private recordAndDrawAfterimages(
+    entityKey: string,
+    slotId: number,
+    x: number,
+    y: number,
+    halfW: number,
+    halfH: number,
+    rotation: number,
+    baseAlpha: number,
+    tintHex: number,
+    trailAlphaMul: number,
+    timeSec: number,
+    shakeX: number,
+    shakeY: number,
+    recordSample: boolean,
+    uvX = 0.0,
+    uvY = 0.0,
+    uvW = 1.0,
+    uvH = 1.0,
+  ): void {
+    let samples = this.spriteTrails.get(entityKey);
+    if (!samples) {
+      samples = [];
+      this.spriteTrails.set(entityKey, samples);
+    }
+    if (recordSample) {
+      const last = samples[samples.length - 1];
+      if (!last || timeSec - last.timeSec >= 0.014) {
+        samples.push({ x, y, halfW, halfH, rotation, uvX, uvY, uvW, uvH, timeSec });
+        if (samples.length > MAX_TRAIL_SAMPLES) {
+          samples.shift();
+        }
+      }
+    }
+    if (!this.afterimagesEnabled || this.qualityTier === 'low' || samples.length < 3) return;
+
+    // Sample 2 spaced ghosts (older dimmer first, then closer brighter ghost)
+    const ghostSpecs: readonly [number, number][] = [
+      [Math.max(0, samples.length - 8), 0.16 * trailAlphaMul],
+      [Math.max(0, samples.length - 4), 0.30 * trailAlphaMul],
+    ];
+    for (const [idx, gAlpha] of ghostSpecs) {
+      const s = samples[idx]!;
+      const moved = Math.hypot(x - s.x, y - s.y);
+      if (moved < 1.2) continue;
+      const distFade = Math.min(1.0, moved / 7.0);
+      this.drawSingleSprite(
+        slotId,
+        s.x,
+        s.y,
+        s.halfW,
+        s.halfH,
+        s.rotation,
+        baseAlpha * gAlpha * distFade,
+        0.0,
+        0.0,
+        timeSec,
+        shakeX,
+        shakeY,
+        tintHex,
+        0.92,
+        s.uvX,
+        s.uvY,
+        s.uvW,
+        s.uvH,
+      );
+    }
   }
 
   private drawRigParts(
@@ -971,13 +1354,14 @@ export class WebGLDanmakuRenderer {
       const alpha = d[o + 8]! * alphaMul;
       const isHit = coreHex === 0x3b4861;
       const isShock = coreHex === 0x172554;
-      const hitFlash = isHit ? 0.85 : 0.0;
-      const shock = isShock ? 0.85 : 0.0;
+      const hitFlash = isHit ? 0.72 : 0.0;
+      const shock = isShock ? 0.72 : 0.0;
 
       const rig = this.rigDefs.get(slotId);
+      const effMetrics = this.getEffectiveBaseMetrics(slotId);
       if (rig && this.hasActiveRigAtlas(slotId)) {
         const entityKey = `unit:${slotId}:${ordinal}`;
-        const halfH = baseHalf * (rig.baseMetrics.halfHMultiplier ?? 1.32);
+        const halfH = baseHalf * (effMetrics?.halfHMultiplier ?? 1.32);
         const baseSize = halfH * 2.0;
         let parts: readonly RigSolvedPart[] | null = stepRig ? null : this.rigPool.getCachedPose(entityKey);
         if (!parts) {
@@ -1004,20 +1388,90 @@ export class WebGLDanmakuRenderer {
 
       const entry = this.spriteTextures.get(slotId);
       if (!entry) continue;
-      // Upright hovering Boss chibi with gentle breathing float & sway (never spins upside-down!)
-      const hoverAmp = rig?.baseMetrics.hoverBobAmp ?? 5.5;
-      const hoverFreq = rig?.baseMetrics.hoverFreqRad ?? 2.5;
-      const swayAmp = rig?.baseMetrics.swayRotAmp ?? 0.05;
-      const swayFreq = rig?.baseMetrics.swayFreqRad ?? 1.45;
+      const sheetCols = Math.max(1, effMetrics?.sheetCols ?? 1);
+      const sheetRows = Math.max(1, effMetrics?.sheetRows ?? 1);
+      const isAnimSheet = sheetCols > 1 || sheetRows > 1;
+      const sheetFps = effMetrics?.sheetFps ?? 8;
+      const cellAspect = entry.aspect * (sheetRows / sheetCols);
+
+      const entityKey = `unit:${slotId}:${ordinal}`;
+      let uvX = 0.0; let uvY = 0.0; let uvW = 1.0; let uvH = 1.0;
+      if (isAnimSheet) {
+        let st = this.spriteAnims.get(entityKey);
+        if (!st) {
+          st = { bankLevel: 0, bankDir: 0, animTime: i * 0.37, lastSeenSec: snap.timeSec, lastX: x, smoothVx: 0 };
+          this.spriteAnims.set(entityKey, st);
+        }
+        if (stepRig && rigDt > 0.0005) {
+          const rawVx = (x - (st.lastX ?? x)) / rigDt;
+          st.smoothVx = (st.smoothVx ?? 0) * 0.72 + rawVx * 0.28;
+          st.lastX = x;
+        }
+        const unitTilt = Math.max(-0.4, Math.min(0.4, (st.smoothVx ?? 0) / 180));
+        [uvX, uvY, uvW, uvH] = this.resolveAvatarSheetUv(
+          entityKey,
+          sheetCols,
+          sheetRows,
+          sheetFps,
+          unitTilt,
+          snap.timeSec,
+          stepRig ? rigDt : 0,
+        );
+      }
+
+      // 3-Tier Visual Hierarchy driven by unit rank (0 = Q mob, 1 = Chibi midboss/elite, 2 = Full Boss)!
+      const unitRank = d[o + 11]!;
+      const isBossUnit = unitRank >= 2;
+      const isEliteUnit = unitRank === 1;
+      const rankScale = isBossUnit ? (effMetrics?.halfHMultiplier ?? 1.24) : (isEliteUnit ? 1.26 : 1.18);
+      const rankMotionScale = isBossUnit ? 1.0 : (isEliteUnit ? 0.65 : 0.35);
+
+      const hoverAmp = (effMetrics?.hoverBobAmp ?? 5.5) * (isAnimSheet ? 0.6 : 1.0) * rankMotionScale;
+      const hoverFreq = effMetrics?.hoverFreqRad ?? 2.5;
+      const swayAmp = (effMetrics?.swayRotAmp ?? 0.05) * (isAnimSheet ? 0.4 : 1.0) * rankMotionScale;
+      const swayFreq = effMetrics?.swayFreqRad ?? 1.45;
+      const breathAmp = (effMetrics?.breathScaleAmp ?? 0.024) * (isAnimSheet ? 0.35 : 1.0) * rankMotionScale;
+      const breathFreq = effMetrics?.breathFreqRad ?? 3.6;
       const bobY = Math.sin(snap.timeSec * hoverFreq + i * 1.7) * hoverAmp;
       const swayRot = Math.sin(snap.timeSec * swayFreq + i) * swayAmp;
-      const halfH = baseHalf * (rig?.baseMetrics.halfHMultiplier ?? 1.32);
-      const halfW = halfH * entry.aspect;
+      const breath = Math.cos(snap.timeSec * breathFreq + i * 1.3) * breathAmp;
+      const baseHalfH = baseHalf * rankScale;
+      const baseSize = baseHalfH * 2.0;
+      const visX = x + (effMetrics?.visualOffsetX ?? 0) * baseSize;
+      const visY = y + (effMetrics?.visualOffsetY ?? 0) * baseSize + bobY;
+      const halfH = baseHalfH * (1.0 - breath);
+      const halfW = baseHalfH * cellAspect * (1.0 + breath);
+
+      // Only Boss units emit theme afterimages (Q mobs & elites stay crisp & low-clutter!)
+      if (stepRig && isBossUnit) {
+        const afterimageHex = effMetrics?.afterimageHex ?? 0xd4a5ff;
+        const afterimageAlpha = effMetrics?.afterimageAlpha ?? 1.0;
+        this.recordAndDrawAfterimages(
+          entityKey,
+          slotId,
+          visX,
+          visY,
+          halfW,
+          halfH,
+          swayRot,
+          alpha,
+          afterimageHex,
+          afterimageAlpha,
+          snap.timeSec,
+          shakeX,
+          shakeY,
+          true,
+          uvX,
+          uvY,
+          uvW,
+          uvH,
+        );
+      }
 
       this.drawSingleSprite(
         slotId,
-        x,
-        y + bobY,
+        visX,
+        visY,
         halfW,
         halfH,
         swayRot,
@@ -1027,23 +1481,105 @@ export class WebGLDanmakuRenderer {
         snap.timeSec,
         shakeX,
         shakeY,
+        undefined,
+        0.0,
+        uvX,
+        uvY,
+        uvW,
+        uvH,
       );
     }
+  }
+
+  private packUnitMagicCircles(snap: RenderSnapshot): void {
+    const units = snap.units;
+    const d = units.data;
+    const out = this.bossSigilLayer.data;
+    let count = 0;
+    for (let i = 0; i < units.count && count < this.bossSigilLayer.capacity; i++) {
+      const slotId = units.spriteIds[i]!;
+      if (!this.hasActiveSprite(slotId)) continue;
+      const effMetrics = this.getEffectiveBaseMetrics(slotId);
+      if (effMetrics?.magicCircleRimHex === undefined) continue;
+
+      const o = i * INSTANCE_STRIDE;
+      const x = d[o]!;
+      const y = d[o + 1]!;
+      const baseHalf = Math.max(d[o + 2]!, d[o + 3]!);
+      const unitRank = d[o + 11]!;
+      const isBossUnit = unitRank >= 2;
+      const isEliteUnit = unitRank === 1;
+      const hoverAmp = (effMetrics.hoverBobAmp ?? 5.5) * (isBossUnit ? 1.0 : (isEliteUnit ? 0.65 : 0.35));
+      const hoverFreq = effMetrics.hoverFreqRad ?? 2.5;
+      const bobY = Math.sin(snap.timeSec * hoverFreq + i * 1.7) * hoverAmp;
+      const baseHalfH = baseHalf * (effMetrics.halfHMultiplier ?? 1.24);
+      const visX = x + (effMetrics.visualOffsetX ?? 0) * (baseHalfH * 2.0);
+      const visY = y + (effMetrics.visualOffsetY ?? 0) * (baseHalfH * 2.0) + bobY;
+
+      const bo = count * INSTANCE_STRIDE;
+      if (isBossUnit) {
+        const radius = Math.max(baseHalf * 2.55, (effMetrics.magicCircleRadius ?? 76) * 1.7);
+        out[bo] = visX;
+        out[bo + 1] = visY;
+        out[bo + 2] = radius;
+        out[bo + 3] = radius;
+        out[bo + 4] = -snap.timeSec * 0.52;
+        out[bo + 5] = SHAPE_SIGIL;
+        out[bo + 6] = effMetrics.magicCircleCoreHex ?? 0xfaf0ff;
+        out[bo + 7] = effMetrics.magicCircleRimHex;
+        out[bo + 8] = 0.62;
+        out[bo + 9] = 1.1;
+        out[bo + 10] = snap.timeSec;
+        out[bo + 11] = 6;
+      } else if (isEliteUnit) {
+        const radius = baseHalf * 1.75;
+        out[bo] = visX;
+        out[bo + 1] = visY;
+        out[bo + 2] = radius;
+        out[bo + 3] = radius;
+        out[bo + 4] = -snap.timeSec * 0.7;
+        out[bo + 5] = SHAPE_SIGIL;
+        out[bo + 6] = effMetrics.magicCircleCoreHex ?? 0xfef08a;
+        out[bo + 7] = effMetrics.magicCircleRimHex;
+        out[bo + 8] = 0.42;
+        out[bo + 9] = 0.9;
+        out[bo + 10] = snap.timeSec;
+        out[bo + 11] = 4;
+      } else {
+        // Lightweight Q-tier mob: ultra-clean dark-crimson enemy base ring (zero big circle clutter!)
+        const radius = baseHalf * 1.18;
+        out[bo] = visX;
+        out[bo + 1] = visY;
+        out[bo + 2] = radius;
+        out[bo + 3] = radius;
+        out[bo + 4] = 0;
+        out[bo + 5] = SHAPE_RING;
+        out[bo + 6] = 0x3f0a1a;
+        out[bo + 7] = 0xff3b5c;
+        out[bo + 8] = 0.34;
+        out[bo + 9] = 0.55;
+        out[bo + 10] = snap.timeSec;
+        out[bo + 11] = 0;
+      }
+      count++;
+    }
+    this.bossSigilLayer.count = count;
   }
 
   private drawAvatarSprite(snap: RenderSnapshot, rigDt: number, shakeX: number, shakeY: number): void {
     const av = snap.avatar;
     const rig = this.rigDefs.get(av.spriteId);
-    // Slight fade while Shift Focus is held so the crimson hitbox core reads instantaneously!
+    const effMetrics = this.getEffectiveBaseMetrics(av.spriteId);
+    // Slight fade while Shift Focus is held so the waist hitbox core reads instantaneously!
     const alpha = av.focusActive
-      ? (rig?.baseMetrics.focusAlpha ?? 0.86)
-      : (rig?.baseMetrics.normalAlpha ?? 0.98);
+      ? (effMetrics?.focusAlpha ?? 0.88)
+      : (effMetrics?.normalAlpha ?? 0.99);
     const hitFlash = av.invulnFrac > 0 ? 0.45 * (0.5 + 0.5 * Math.sin(snap.timeSec * 36.0)) : 0.0;
 
     if (rig && this.hasActiveRigAtlas(av.spriteId)) {
-      const halfH = rig.baseMetrics.halfH ?? 48;
+      const halfH = effMetrics?.halfH ?? 48;
       const baseSize = halfH * 2.0;
-      const tiltGain = rig.baseMetrics.tiltGain ?? 0.9;
+      const tiltGain = effMetrics?.tiltGain ?? 0.9;
       const reactions: RigReactionFlags = {
         focus: av.focusActive,
         overdrive: av.overdriveActive,
@@ -1065,25 +1601,79 @@ export class WebGLDanmakuRenderer {
 
     const entry = this.spriteTextures.get(av.spriteId);
     if (!entry) return;
-    const hoverAmp = rig?.baseMetrics.hoverBobAmp ?? 2.4;
-    const hoverFreq = rig?.baseMetrics.hoverFreqRad ?? 4.2;
-    const tiltGain = rig?.baseMetrics.tiltGain ?? 0.9;
+    const sheetCols = Math.max(1, effMetrics?.sheetCols ?? 1);
+    const sheetRows = Math.max(1, effMetrics?.sheetRows ?? 1);
+    const isAnimSheet = sheetCols > 1 || sheetRows > 1;
+    const sheetFps = effMetrics?.sheetFps ?? 8;
+    const cellAspect = entry.aspect * (sheetRows / sheetCols);
+
+    const [uvX, uvY, uvW, uvH] = isAnimSheet
+      ? this.resolveAvatarSheetUv('avatar', sheetCols, sheetRows, sheetFps, av.tilt, snap.timeSec, rigDt)
+      : [0.0, 0.0, 1.0, 1.0];
+
+    // When an authentic 8-frame Touhou sprite sheet is active, dial down synthetic tilt/squash so frame art shines cleanly!
+    const focusSteady = av.focusActive ? 0.15 : 1.0;
+    const hoverAmp = (effMetrics?.hoverBobAmp ?? 2.6) * (isAnimSheet ? 0.45 : 1.0) * focusSteady;
+    const hoverFreq = effMetrics?.hoverFreqRad ?? 4.2;
+    const tiltGain = (effMetrics?.tiltGain ?? 0.85) * (isAnimSheet ? 0.22 : 1.0);
+    const breathAmp = (effMetrics?.breathScaleAmp ?? 0.025) * (isAnimSheet ? 0.30 : 1.0);
+    const breathFreq = effMetrics?.breathFreqRad ?? 4.6;
     const bobY = Math.sin(snap.timeSec * hoverFreq) * hoverAmp;
-    const halfH = rig?.baseMetrics.halfH ?? 48;
-    const halfW = halfH * entry.aspect;
-    this.drawSingleSprite(
+    const breath = Math.sin(snap.timeSec * breathFreq) * breathAmp;
+    const baseHalfH = effMetrics?.halfH ?? 52;
+    const baseSize = baseHalfH * 2.0;
+    // Pixel roster sprites & animated sheets are pre-centered inside their 80x80 cells,
+    // so (av.x, av.y) is the exact concentric center of body, magic circle, graze ring, and hitbox dot!
+    const visOffX = isAnimSheet ? 0.0 : (effMetrics?.visualOffsetX ?? 0.0);
+    const visOffY = effMetrics?.visualOffsetY ?? 0.0;
+    const visX = av.x + visOffX * baseSize;
+    const visY = av.y + visOffY * baseSize + bobY;
+    const halfH = baseHalfH * (1.0 - breath);
+    const halfW = baseHalfH * cellAspect * (1.0 + breath);
+    const rot = av.tilt * tiltGain;
+
+    const afterimageHex = effMetrics?.afterimageHex ?? 0x5fd2ff;
+    const afterimageAlpha = (effMetrics?.afterimageAlpha ?? 1.0) * (av.overdriveActive ? 1.35 : 1.0);
+    this.recordAndDrawAfterimages(
+      'avatar',
       av.spriteId,
-      av.x,
-      av.y + bobY,
+      visX,
+      visY,
       halfW,
       halfH,
-      av.tilt * tiltGain,
+      rot,
+      alpha,
+      afterimageHex,
+      afterimageAlpha,
+      snap.timeSec,
+      shakeX,
+      shakeY,
+      true,
+      uvX,
+      uvY,
+      uvW,
+      uvH,
+    );
+
+    this.drawSingleSprite(
+      av.spriteId,
+      visX,
+      visY,
+      halfW,
+      halfH,
+      rot,
       alpha,
       hitFlash,
       0.0,
       snap.timeSec,
       shakeX,
       shakeY,
+      undefined,
+      0.0,
+      uvX,
+      uvY,
+      uvW,
+      uvH,
     );
   }
 
@@ -1117,15 +1707,30 @@ export class WebGLDanmakuRenderer {
       pushTo(od, oc++, x, y, hw, hh, ang, shape, cc, rc, alpha, glow, extra);
     };
 
-    // Outer Shield / Invuln aura ring (widened slightly to frame chibi silhouette cleanly)
+    const avMetrics = this.getEffectiveBaseMetrics(av.spriteId);
+    const avHalfH = avMetrics?.halfH ?? 52;
+    const avSheetAnim = (avMetrics?.sheetCols ?? 1) > 1 || (avMetrics?.sheetRows ?? 1) > 1;
+    const avHoverAmp = (avMetrics?.hoverBobAmp ?? 2.6) * (avSheetAnim ? 0.45 : 1.0) * (av.focusActive ? 0.0 : 1.0);
+    const avHoverY = useAvatarSprite
+      ? Math.sin(snap.timeSec * (avMetrics?.hoverFreqRad ?? 4.2)) * avHoverAmp
+      : 0;
+    // Keep outer magic circle strictly concentric with sprite center & Shift hitbox core (av.x, av.y)!
+    const avVisCenterX = useAvatarSprite && !avSheetAnim
+      ? av.x + (avMetrics?.visualOffsetX ?? 0.0) * (avHalfH * 2.0)
+      : av.x;
+    const avVisCenterY = useAvatarSprite
+      ? av.y + (avMetrics?.visualOffsetY ?? 0.0) * (avHalfH * 2.0) + avHoverY
+      : av.y;
+
+    // Outer Shield / Invuln aura ring (frames whole chibi body symmetrically around visual center!)
     if (av.shieldFrac > 0.05 || av.invulnFrac > 0) {
-      const ringR = useAvatarSprite ? 52 : 38;
+      const ringR = useAvatarSprite ? (avMetrics?.magicCircleRadius ?? 74) * 1.06 : 38;
       push(
-        av.x, av.y, ringR, ringR, snap.timeSec * 0.9,
+        avVisCenterX, avVisCenterY, ringR, ringR, snap.timeSec * 0.9,
         SHAPE_RING,
         0xffffff,
-        av.invulnFrac > 0 ? 0xfacc15 : 0x38bdf8,
-        av.invulnFrac > 0 ? 0.85 : 0.22 + av.shieldFrac * 0.24,
+        av.invulnFrac > 0 ? 0xfacc15 : (avMetrics?.magicCircleRimHex ?? 0x38bdf8),
+        av.invulnFrac > 0 ? 0.85 : 0.20 + av.shieldFrac * 0.22,
         1.0,
       );
     }
@@ -1155,8 +1760,11 @@ export class WebGLDanmakuRenderer {
       const [nx, ny] = toWorld(7, 0);
       push(nx, ny, 9.5, 5.2, av.angle, SHAPE_DIAMOND, 0xffffff, 0xfef08a, 0.98, 1.35);
     } else {
-      // Subtle astral halo underneath the hovering chibi whale maid
-      push(av.x, av.y + 8, 44, 44, -snap.timeSec * 0.65, SHAPE_SIGIL, 0xe0f2fe, 0x38f2ff, 0.22, 0.8, 6);
+      // Luxurious 和风绮丽 Multi-Layer Arcane Magic Circle symmetrically framing the whole pixel sprite!
+      const circleR = avMetrics?.magicCircleRadius ?? 74;
+      const cCore = avMetrics?.magicCircleCoreHex ?? 0xe0f7ff;
+      const cRim = avMetrics?.magicCircleRimHex ?? 0x4ec0ff;
+      push(avVisCenterX, avVisCenterY, circleR, circleR, snap.timeSec * 0.42, SHAPE_SIGIL, cCore, cRim, av.overdriveActive ? 0.56 : 0.40, 1.05, 6);
     }
 
     // 4. Twin Floating Wing-Tip Prism Option Pods (tuck inward when holding Shift Focus!)
@@ -1169,12 +1777,11 @@ export class WebGLDanmakuRenderer {
       push(px, py, 9.5, 7.5, av.angle + snap.timeSec * side * 1.8, SHAPE_DIAMOND, 0xffffff, side < 0 ? 0xfef08a : 0x38f2ff, 0.95, 1.35);
     }
 
-    // 5. PRECISION SHIFT FOCUS MODE: Crisp Rotating Graze Ring + Luminous Hitbox Core (ALWAYS on top of sprite!)
+    // 5. PRECISION SHIFT FOCUS MODE: Crisp Rotating Graze Ring + Pinpoint Touhou Hitbox Core (ALWAYS on L8 above hostile bullets!)
     if (av.focusActive || this.alwaysShowHitbox) {
-      const focusAlpha = av.focusActive ? 0.95 : 0.62;
-      const emit = useAvatarSprite ? pushOverlay : push;
-      emit(av.x, av.y, av.senseRadius, av.senseRadius, snap.timeSec * 1.4, SHAPE_SIGIL, 0xe0f2fe, 0x38bdf8, focusAlpha * 0.48, 0.9, 6);
-      emit(av.x, av.y, av.hitboxRadius * 1.9, av.hitboxRadius * 1.9, 0, SHAPE_ORB, 0xffffff, 0xff2e63, focusAlpha, 1.5, 1);
+      const focusAlpha = av.focusActive ? 0.98 : 0.68;
+      pushOverlay(av.x, av.y, av.senseRadius, av.senseRadius, snap.timeSec * 1.4, SHAPE_SIGIL, 0xe0f2fe, 0x38bdf8, focusAlpha * 0.44, 0.9, 6);
+      pushOverlay(av.x, av.y, av.hitboxRadius * 2.2, av.hitboxRadius * 2.2, 0, SHAPE_ORB, 0xffffff, 0xff2e63, focusAlpha, 1.6, 1);
     }
 
     this.playerLayer.count = c;
@@ -1187,6 +1794,14 @@ export class WebGLDanmakuRenderer {
     gl.deleteProgram(this.sdfProg);
     gl.deleteProgram(this.beamProg);
     gl.deleteProgram(this.spriteProg);
+    gl.deleteVertexArray(this.emptyVao);
+    gl.deleteVertexArray(this.sdfVao);
+    gl.deleteVertexArray(this.beamVao);
+    gl.deleteVertexArray(this.spriteVao);
+    gl.deleteBuffer(this.sdfQuadBuf);
+    gl.deleteBuffer(this.sdfInstanceBuf);
+    gl.deleteBuffer(this.beamVertexBuf);
+    gl.deleteBuffer(this.spriteQuadBuf);
     for (const entry of this.spriteTextures.values()) {
       gl.deleteTexture(entry.tex);
     }
@@ -1196,6 +1811,8 @@ export class WebGLDanmakuRenderer {
     }
     this.rigAtlasTextures.clear();
     this.rigDefs.clear();
+    this.slotMetricsOverrides.clear();
+    this.spriteLoadGen.clear();
     this.rigManifest = null;
     this.rigPool.clear();
   }

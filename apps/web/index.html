@@ -3,74 +3,121 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>幻想棱镜 · 增量弹幕（12系武器 × 8共鸣 × 无尽推进）</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%2338f2ff'/%3E%3Cstop offset='1' stop-color='%23f472b6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%23081024'/%3E%3Cpolygon points='32,8 54,32 32,56 10,32' fill='url(%23g)'/%3E%3Ccircle cx='32' cy='32' r='8' fill='%23fff'/%3E%3C/svg%3E" />
+    <title>幻想棱镜 · 三板块弹幕（增量推进 · 东方六面 · 特效实验室）</title>
   </head>
-  <body>
+  <body data-mode="sandbox">
     <div id="app">
       <canvas id="game-canvas"></canvas>
       <canvas id="text-canvas"></canvas>
 
-      <!-- Boss Phase Ritual Bar (top center over arena) -->
+      <!-- Boss Phase / Spell Card Bar (top center over arena) -->
       <div id="boss-banner" class="boss-banner hidden">
         <div class="boss-header">
           <span id="boss-name">幻界主宰</span>
-          <span id="boss-phase" class="boss-phase">秘阵 I</span>
+          <div class="boss-phase-right">
+            <span id="boss-spell-badge" class="boss-spell-badge hidden">BONUS READY</span>
+            <span id="boss-phase" class="boss-phase">秘阵 I</span>
+          </div>
         </div>
         <div class="bar-track boss-track">
           <div id="boss-hp-fill" class="bar-fill boss-fill"></div>
         </div>
       </div>
 
-      <!-- Ritual / Milestone Declaration Ribbon (pointer-events: none) -->
+      <!-- Ritual / Stage / Spell Declaration Ribbon -->
       <div id="spell-banner" class="spell-banner hidden"></div>
 
-      <!-- Boss Entry / Phase Cut-In Holographic Line-Art Portrait (pointer-events: none) -->
+      <!-- Touhou Spell Card Result Toast (GET SPELL CARD BONUS! / BONUS FAILED) -->
+      <div id="touhou-spell-result" class="touhou-spell-result hidden"></div>
+
+      <!-- Touhou Pre-Boss Dialogue (Cut-in grade overflowing standing portrait, tier-matched!) -->
+      <div id="touhou-dialogue" class="touhou-dialogue hidden">
+        <div class="touhou-dlg-slash"></div>
+        <div class="touhou-dlg-portrait-wrap">
+          <img id="touhou-dlg-portrait" class="touhou-dlg-portrait" src="/assets/portraits/roster/q/doubao.webp" alt="Speaker Portrait" />
+        </div>
+        <div class="touhou-dlg-body">
+          <div class="touhou-dlg-head">
+            <span id="touhou-dlg-tag" class="touhou-dlg-tag">✦ BOSS 登场对话</span>
+            <strong id="touhou-dlg-speaker">豆包 · 奶龙守门员</strong>
+          </div>
+          <p id="touhou-dlg-text"></p>
+          <span class="touhou-dlg-hint">⏸ 对话暂停中 · 点击对话框或按 Z / Enter / Space 继续 ▶</span>
+        </div>
+      </div>
+
+      <!-- Boss Entry / Phase Cut-In Portrait (pointer-events: none) -->
       <div id="boss-cutin" class="boss-cutin hidden">
         <div class="boss-cutin-slash"></div>
-        <img id="boss-cutin-img" class="boss-cutin-img" src="/assets/portraits/boss_dragon_portrait.png" alt="Boss Portrait" />
+        <div class="boss-cutin-portrait-wrap">
+          <img id="boss-cutin-img" class="boss-cutin-img" src="/assets/portraits/roster/gpt.webp" alt="Boss Portrait" />
+        </div>
         <div class="boss-cutin-meta">
-          <span class="boss-cutin-tag">✦ BOSS 降临 · 透明线稿立绘</span>
-          <strong id="boss-cutin-name">50层主宰 · 白紫龙娘</strong>
+          <span id="boss-cutin-tag" class="boss-cutin-tag">✦ BOSS 降临 · 符卡宣言</span>
+          <strong id="boss-cutin-name">50层主宰 · GPT 白紫龙娘</strong>
           <span id="boss-cutin-sub">秘阵 I · 广域缺口棱镜环</span>
+        </div>
+      </div>
+
+      <!-- Player Overdrive / Bomb Cut-In Portrait -->
+      <div id="player-cutin" class="player-cutin hidden">
+        <div class="player-cutin-slash"></div>
+        <div class="player-cutin-portrait-wrap">
+          <img id="player-cutin-img" class="player-cutin-img" src="/assets/portraits/roster/deepseek.webp" alt="Player Portrait" />
+        </div>
+        <div class="boss-cutin-meta">
+          <span id="player-cutin-tag" class="player-cutin-tag">✦ 秘仪超载 · OVERDRIVE</span>
+          <strong id="player-cutin-name">DeepSeek 鲸鱼娘</strong>
+          <span id="player-cutin-sub" class="player-cutin-sub">全弹幕极速解放</span>
         </div>
       </div>
 
       <!-- Portrait compact top bar (visible on portrait / narrow viewports) -->
       <header id="portrait-top" class="portrait-top">
-        <div class="pt-pill">层 <strong id="pt-depth">1</strong><span id="pt-ms" class="muted">/50</span></div>
-        <div class="pt-pill">击破 <strong id="pt-kills">0</strong></div>
+        <div class="pt-pill"><span id="pt-metric1-lbl">层</span> <strong id="pt-depth">1</strong><span id="pt-ms" class="muted">/50</span></div>
+        <div class="pt-pill"><span id="pt-metric2-lbl">受击</span> <strong id="pt-kills">0/5</strong></div>
         <div class="pt-pill">擦弹 <strong id="pt-graze">×1.00</strong></div>
         <div class="pt-actions">
-          <button id="pt-focus-btn" class="mini-btn" title="按住低速精准">精准</button>
-          <button id="pt-stats-btn" class="mini-btn" title="战绩与设置">⚙</button>
+          <button id="pt-hub-btn" class="mini-btn" title="返回主大厅">🏠</button>
+          <button id="pt-stats-btn" class="mini-btn" title="档案与设置">⚙</button>
           <button id="pt-mute-btn" class="mini-btn" title="静音/开启音效">🔊</button>
           <button id="pt-panel-btn" class="mini-btn accent">面板</button>
         </div>
       </header>
 
-      <!-- Left Docked Wing (Desktop cosmic wing / Portrait slide-over) -->
+      <!-- Left Docked Wing (Incremental Arsenal & Lab Controls — hidden in Touhou mode!) -->
       <aside id="left-wing" class="hud-wing left-wing">
         <div class="panel-card">
           <div class="panel-head">
-            <span class="panel-title">模式与军械库</span>
+            <span id="lbl-left-title" class="panel-title">军械库</span>
             <div class="mode-switch">
+              <button id="btn-mode-hub" class="seg-btn" title="返回主大厅切换模式">🏠 大厅</button>
               <button id="btn-mode-sandbox" class="seg-btn active">实验室</button>
-              <button id="btn-mode-arcade" class="seg-btn">无尽推进</button>
+              <button id="btn-mode-arcade" class="seg-btn">增量</button>
             </div>
           </div>
 
-          <div id="sandbox-level-row" class="slider-row">
+          <div id="sandbox-level-row" class="slider-row lab-only">
             <label>武器等级 <strong id="lbl-sandbox-lv">Lv.15</strong></label>
             <input id="rng-sandbox-lv" type="range" min="1" max="50" value="15" />
           </div>
 
           <div id="arcade-preset-row" class="preset-row hidden">
-            <span class="preset-label">自动成长策略</span>
+            <span class="preset-label">GP 投资策略（可随时切换手操）</span>
             <div class="preset-btns">
-              <button data-preset="prism_tesla" class="mini-btn preset-btn active">棱镜磁暴</button>
-              <button data-preset="balanced" class="mini-btn preset-btn">均衡</button>
-              <button data-preset="offense" class="mini-btn preset-btn">全攻</button>
-              <button data-preset="afk_defense" class="mini-btn preset-btn">挂机生存</button>
+              <button data-preset="core_carry" class="mini-btn preset-btn active" title="优先拉满当前角色的专属主武器">主武核心</button>
+              <button data-preset="balanced" class="mini-btn preset-btn" title="专属主武、副武与进阶大招均衡升级">均衡武装</button>
+              <button data-preset="ascended_rush" class="mini-btn preset-btn" title="优先攒钱与强化过 Boss 解锁的进阶大招">大招优先</button>
+              <button data-preset="manual_hold" class="mini-btn preset-btn" title="暂停自动花钱，把 GP 留给玩家手动点 +1 升级或换装">攒钱手操</button>
+            </div>
+            <span class="preset-label" style="margin-top:4px;">常规 Buff 自动流派（零打断 · 随时切换）</span>
+            <div class="preset-btns">
+              <button data-buffstrat="offense" class="mini-btn buffstrat-btn active" title="优先自动强化全伤与溢出转伤">暴力全攻</button>
+              <button data-buffstrat="cadence" class="mini-btn buffstrat-btn" title="优先射速转伤与分裂扩容">极速转伤</button>
+              <button data-buffstrat="graze" class="mini-btn buffstrat-btn" title="优先擦弹倍率与秘仪充能">擦弹秘仪</button>
+              <button data-buffstrat="balanced" class="mini-btn buffstrat-btn" title="自动均衡补齐最短板的常规 Buff">均衡</button>
+              <button data-buffstrat="random" class="mini-btn buffstrat-btn" title="随机自动抽取常规 Buff">随机</button>
             </div>
             <div class="auto-brief">
               <div class="auto-brief-line"><span id="lbl-auto-last">等待首笔自动投资…</span></div>
@@ -79,31 +126,112 @@
             </div>
           </div>
 
-          <div class="quick-row">
+          <div class="quick-row lab-only">
             <button id="btn-all-on" class="mini-btn accent">全武器满开</button>
             <button id="btn-prism-tesla" class="mini-btn gold">棱镜+磁暴</button>
             <button id="btn-astral-all" class="mini-btn pink">绮梦弹幕海</button>
           </div>
 
+          <div id="arcade-loadout-summary" class="arcade-loadout-summary arcade-only"></div>
+
           <div class="filter-row">
             <button data-wcat="all" class="mini-btn wcat-btn active">全部(12)</button>
-            <button data-wcat="signature" class="mini-btn wcat-btn">招牌</button>
-            <button data-wcat="astral" class="mini-btn wcat-btn">绮梦</button>
-            <button data-wcat="classic" class="mini-btn wcat-btn">经典</button>
+            <button data-wcat="sub" class="mini-btn wcat-btn">副武(7)</button>
+            <button data-wcat="ascended" class="mini-btn wcat-btn">进阶(5)</button>
           </div>
 
           <div id="weapon-list" class="weapon-list"></div>
         </div>
       </aside>
 
-      <!-- Right Docked Wing (Desktop cosmic wing / Portrait slide-over) -->
+      <!-- Right Docked Wing (Mode-Split: Incremental/Lab Dashboard OR Touhou Arcade Dashboard!) -->
       <aside id="right-wing" class="hud-wing right-wing">
-        <div class="panel-card">
+        <!-- Touhou Arcade Pure Dashboard (visible ONLY in Touhou mode or Lab Touhou rule sim) -->
+        <div id="touhou-panel" class="panel-card touhou-panel hidden">
           <div class="panel-head">
-            <span class="panel-title">战况与里程碑</span>
+            <span id="th-diff-badge" class="panel-title">东方 · Normal</span>
+            <div class="head-btns">
+              <button id="btn-th-hub" class="mini-btn">🏠 大厅</button>
+              <button id="btn-th-pause" class="mini-btn">暂停</button>
+              <button id="btn-th-mute" class="mini-btn">🔊</button>
+            </div>
+          </div>
+
+          <div class="th-stage-box">
+            <strong id="th-stage-title">Stage 1 · 星夜微风</strong>
+            <span id="th-stage-sub" class="muted">奶龙出没注意！弹幕入门试炼</span>
+          </div>
+
+          <div class="th-score-block">
+            <div class="th-score-row">
+              <span class="th-label">HISCORE</span>
+              <strong id="th-hiscore" class="th-num gold">000,000,000</strong>
+            </div>
+            <div class="th-score-row">
+              <span class="th-label">SCORE</span>
+              <strong id="th-score" class="th-num cyan">000,000,000</strong>
+            </div>
+          </div>
+
+          <div class="th-meter-block">
+            <div class="th-meter-row">
+              <span class="th-label">残机 PLAYER</span>
+              <span id="th-lives-stars" class="th-stars pink">★★</span>
+            </div>
+            <div class="th-piece-row muted">
+              <span>残机碎片</span>
+              <strong id="th-life-pieces">○○○ 0/3</strong>
+            </div>
+
+            <div class="th-meter-row">
+              <span class="th-label">灵击 BOMB</span>
+              <span id="th-bombs-stars" class="th-stars emerald">✦✦✦</span>
+            </div>
+            <div class="th-piece-row muted">
+              <span>灵击碎片</span>
+              <strong id="th-bomb-pieces">○○○ 0/3</strong>
+            </div>
+
+            <div class="th-meter-row">
+              <span class="th-label">火力 POWER</span>
+              <strong id="th-power" class="th-num gold">1.00 / 4.00</strong>
+            </div>
+            <div class="bar-track"><div id="th-power-fill" class="bar-fill save-fill"></div></div>
+
+            <div class="th-stats-mini">
+              <div><span class="muted">擦弹</span> <strong id="th-graze">0</strong></div>
+              <div><span class="muted">收符</span> <strong id="th-spells">0/0</strong></div>
+            </div>
+          </div>
+
+          <div class="quick-row">
+            <button id="btn-th-bomb" class="mini-btn pink">✦ 释放灵击 [X/Space]</button>
+            <button id="btn-th-stats" class="mini-btn cyan-outline">🏆 档案/符卡</button>
+            <button id="btn-th-art" class="mini-btn">🎭 换角色</button>
+            <button id="btn-th-settings" class="mini-btn">⚙ 设置</button>
+          </div>
+          <div class="hint-foot">
+            <strong>Shift</strong> 低速集中火力 + 显判定点 · <strong>X / Space</strong> 放雷与 10 帧决死 · 飞过顶部蓝线全屏收点
+          </div>
+        </div>
+
+        <!-- Incremental / Lab Right Panel -->
+        <div id="inc-panel" class="panel-card">
+          <div class="panel-head">
+            <span id="lbl-right-title" class="panel-title">战况与里程碑</span>
             <div class="head-btns">
               <button id="btn-pause" class="mini-btn">暂停</button>
               <button id="btn-mute" class="mini-btn">🔊</button>
+            </div>
+          </div>
+
+          <!-- Lab Quick Rule Switcher (Lab only) -->
+          <div id="lab-sim-row" class="lab-sim-row lab-only">
+            <span class="preset-label">实验室规则模拟</span>
+            <div class="speed-btns">
+              <button data-labsim="invuln" class="mini-btn labsim-btn active">无敌调试</button>
+              <button data-labsim="incremental" class="mini-btn labsim-btn">模拟增量停火</button>
+              <button data-labsim="touhou" class="mini-btn labsim-btn">模拟东方残机</button>
             </div>
           </div>
 
@@ -130,14 +258,16 @@
             </div>
           </div>
 
+          <!-- Incremental v2 Status: NO HP/Shield! Hit Warning Slots (0/N) + Ceasefire Bar + Overdrive -->
           <div class="bars-block">
-            <div class="bar-row">
-              <span>护盾</span>
-              <div class="bar-track"><div id="bar-shield" class="bar-fill shield-fill"></div></div>
+            <div class="hitwarn-row">
+              <span class="hitwarn-label">同层受击</span>
+              <div id="hitwarn-pips" class="hitwarn-pips"></div>
+              <span id="hitwarn-status" class="hitwarn-status">0/5 · 满火力</span>
             </div>
-            <div class="bar-row">
-              <span>防线</span>
-              <div class="bar-track"><div id="bar-hp" class="bar-fill hp-fill"></div></div>
+            <div id="ceasefire-bar-row" class="bar-row hidden">
+              <span style="color:#ff6b8b;">停火</span>
+              <div class="bar-track"><div id="bar-ceasefire" class="bar-fill hp-fill"></div></div>
             </div>
             <div class="bar-row">
               <span>秘仪</span>
@@ -148,46 +278,81 @@
           <div class="quick-row">
             <button id="btn-overdrive" class="mini-btn pink">秘仪超载 [Space]</button>
             <button id="btn-auto-od" class="mini-btn active">自动秘仪: 开</button>
+            <button id="btn-farm-depth" class="mini-btn inc-only" title="不退层！可自愿驻留当前层刷小怪攒GP">推进: 自动破层</button>
             <button id="btn-evolution" class="mini-btn gold">进化三选一 ◆0/3</button>
-            <button id="btn-evo-mode" class="mini-btn" title="切换无尽模式进化处理方式：自动弹窗 / 挂机自动托管 / 手动开启">进化: 弹窗</button>
+            <button id="btn-evo-mode" class="mini-btn inc-only active" title="切换进化处理方式：仅重要分支弹窗 / 全自动 / 仅手动">进化: 仅重要</button>
+            <button id="btn-open-prestige" class="mini-btn gold inc-only">✨ 棱镜重构</button>
           </div>
           <div class="quick-row">
-            <button id="btn-open-stats" class="mini-btn cyan-outline">📊 战绩 / DPS</button>
-            <button id="btn-open-lab" class="mini-btn gold">🧪 刷怪实验室</button>
-            <button id="btn-open-art" class="mini-btn pink">🎨 角色线稿</button>
+            <button id="btn-open-stats" class="mini-btn cyan-outline">🏆 档案 / DPS</button>
+            <button id="btn-open-lab" class="mini-btn gold lab-only">🧪 刷怪与符卡</button>
+            <button id="btn-open-art" class="mini-btn pink">🎭 角色画廊</button>
             <button id="btn-open-settings" class="mini-btn">⚙ 设置</button>
           </div>
+
+          <!-- Compact Active Character Quick Switcher Bar -->
+          <div class="active-roster-bar">
+            <img id="hud-char-sprite" class="pixel-sprite hud-char-thumb" src="/assets/sprites/roster/q/deepseek_q.png" alt="当前自机" />
+            <div class="hud-char-info">
+              <strong id="hud-char-name">DeepSeek 鲸鱼娘</strong>
+              <span id="hud-char-tier" class="muted">Q版（二头身）</span>
+            </div>
+            <div class="hud-char-btns">
+              <button id="btn-hud-prev-char" class="mini-btn" title="上一位角色">◀</button>
+              <button id="btn-hud-next-char" class="mini-btn" title="下一位角色">▶</button>
+              <button id="btn-hud-cycle-tier" class="mini-btn accent" title="切换 Q版 / 少女版 / 成女版">形态</button>
+            </div>
+          </div>
+
           <div id="buff-strip" class="buff-strip"></div>
         </div>
 
-        <div class="panel-card synergy-card">
+        <div id="inc-synergy-card" class="panel-card synergy-card">
           <div class="panel-head">
             <span class="panel-title">跨武器共鸣组合（8条）</span>
             <span id="lbl-save-status" class="muted" style="font-size:10px;">自动存档就绪</span>
           </div>
           <div id="synergy-list" class="synergy-list"></div>
           <div class="hint-foot">
-            WASD/方向键/拖拽移动 · <strong>按住 Shift 精准低速 + 显判定点</strong> · 站桩亦可稳推
+            永不退层 · 底部自动吸取 GP 球 · <strong>冲顶部收点线/贴脸捡球触发高倍加成</strong>
           </div>
         </div>
       </aside>
 
-      <!-- Portrait Bottom Quick Strip -->
+      <!-- Portrait Bottom Quick Strip (Thumb-friendly Focus + Overdrive/Bomb + Mode actions) -->
       <footer id="portrait-bottom" class="portrait-bottom">
-        <button id="pb-overdrive" class="mini-btn pink">秘仪超载</button>
-        <button id="pb-prism-tesla" class="mini-btn gold">棱镜+磁暴</button>
-        <button id="pb-all-on" class="mini-btn accent">全武器</button>
-        <button id="pb-boss" class="mini-btn">刷Boss</button>
+        <button id="pt-focus-btn" class="mini-btn accent" title="按住低速精准">按住精准</button>
+        <button id="pb-overdrive" class="mini-btn pink">秘仪/灵击</button>
+        <button id="pb-prism-tesla" class="mini-btn gold lab-only">棱镜+磁暴</button>
+        <button id="pb-all-on" class="mini-btn accent lab-only">全武器</button>
+        <button id="pb-boss" class="mini-btn lab-only">刷Boss</button>
       </footer>
 
-      <!-- Unified Utility Drawer Modal: Stats & DPS Breakdown / Lab Spawner / Settings -->
+      <!-- Touhou Stage Clear / Game Over / 1CC Victory Scorecard Modal -->
+      <div id="touhou-result-modal" class="evo-overlay hidden">
+        <div class="start-card touhou-result-card">
+          <div id="th-res-badge" class="start-badge">STAGE CLEAR</div>
+          <h2 id="th-res-title" class="th-res-title">游戏结束</h2>
+          <div id="th-res-ending" class="th-res-ending hidden"></div>
+          <div id="th-res-stats" class="th-res-stats"></div>
+          <div class="start-actions">
+            <button id="btn-th-continue" class="primary-btn gold hidden">续关 CONTINUE（满火力再战，不计 1CC）</button>
+            <button id="btn-th-next-stage" class="primary-btn emerald hidden">进入下一面 ▶</button>
+            <button id="btn-th-retry" class="primary-btn cyan">重新挑战东方模式</button>
+            <button id="btn-th-back-hub" class="mini-btn">返回主大厅</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Unified Utility Drawer Modal: Archive & Spell Book / Prestige / Lab / Gallery / Settings -->
       <div id="utility-modal" class="evo-overlay hidden">
-        <div class="util-panel">
+        <div class="util-panel util-panel-wide">
           <div class="util-head">
             <div class="util-tabs">
-              <button data-utab="stats" class="seg-btn util-tab active">📊 武器DPS与战绩</button>
-              <button data-utab="lab" class="seg-btn util-tab">🧪 怪物演出实验室</button>
-              <button data-utab="art" class="seg-btn util-tab">🎨 角色线稿预览</button>
+              <button data-utab="stats" class="seg-btn util-tab active">🏆 档案与符卡</button>
+              <button data-utab="prestige" class="seg-btn util-tab">✨ 棱镜重构</button>
+              <button data-utab="lab" class="seg-btn util-tab">🧪 调试实验室</button>
+              <button data-utab="art" class="seg-btn util-tab">🎭 战斗图鉴 (18×3)</button>
               <button data-utab="settings" class="seg-btn util-tab">⚙ 音效·画质·触控</button>
             </div>
             <button id="btn-close-util" class="mini-btn">✕ 关闭</button>
@@ -196,7 +361,7 @@
           <div id="utab-stats" class="util-body">
             <div class="career-grid">
               <div class="stat-box">
-                <span class="stat-label">历史最高深度</span>
+                <span class="stat-label">增量最高深度</span>
                 <span id="stat-max-depth" class="stat-val cyan">1</span>
               </div>
               <div class="stat-box">
@@ -209,89 +374,152 @@
               </div>
             </div>
             <div class="milestone-wall" id="milestone-wall"></div>
-            <div class="dps-section-title">本局 12 系武器输出占比榜</div>
+
+            <div class="dps-section-title">东方模式 · 4 难度最高分与 1CC 徽章</div>
+            <div id="touhou-record-grid" class="touhou-record-grid"></div>
+
+            <div class="dps-section-title">东方符卡收集册（<span id="lbl-spell-book-count">0/18</span><span id="lbl-spell-book-hint"> · 点击可直达实验室单练</span>）</div>
+            <div id="spell-archive-grid" class="spell-archive-grid"></div>
+
+            <div class="dps-section-title">增量本局 12 系武器输出占比榜</div>
             <div id="weapon-dps-list" class="dps-list"></div>
           </div>
 
-          <div id="utab-lab" class="util-body hidden">
-            <div class="quick-row">
-              <button data-spawn="mixed" class="mini-btn spawn-btn active">混合波</button>
-              <button data-spawn="swarm" class="mini-btn spawn-btn">蜂群蛇潮</button>
-              <button data-spawn="shield_sniper" class="mini-btn spawn-btn">盾墙狙击</button>
-              <button data-spawn="portal_blink" class="mini-btn spawn-btn">传送瞬影</button>
-              <button data-spawn="elite" class="mini-btn spawn-btn">三精英(带词条)</button>
-              <button data-spawn="boss" class="mini-btn spawn-btn">50层Boss</button>
-              <button data-spawn="boss100" class="mini-btn spawn-btn">百层Boss</button>
-              <button data-spawn="boss150" class="mini-btn spawn-btn">150层Boss</button>
-              <button data-spawn="boss200" class="mini-btn spawn-btn">200层终主</button>
-              <button data-spawn="dummies" class="mini-btn spawn-btn">折光靶阵</button>
-            </div>
-            <div id="sandbox-hp-row" class="slider-row">
-              <label>敌人坦度 <strong id="lbl-hp-scale">1×</strong></label>
-              <div class="speed-btns">
-                <button data-hpscale="0.5" class="mini-btn hp-btn">0.5×</button>
-                <button data-hpscale="1" class="mini-btn hp-btn active">1×</button>
-                <button data-hpscale="3" class="mini-btn hp-btn">3×</button>
-                <button data-hpscale="10" class="mini-btn hp-btn">10×</button>
+          <div id="utab-prestige" class="util-body hidden">
+            <div class="prestige-hero">
+              <div>
+                <div class="prestige-title">棱镜重构 · 增量永久强化</div>
+                <div class="muted" style="font-size:12px;">仅作用于【增量推进】模式，绝不影响【东方模式】公平性</div>
+              </div>
+              <div class="prestige-shards">
+                <span>可用棱镜结晶</span>
+                <strong id="lbl-prestige-shards" class="gold">0</strong>
               </div>
             </div>
-            <div class="slider-row">
-              <label>时间流速 <strong id="lbl-speed">1.0×</strong></label>
-              <div class="speed-btns">
-                <button data-spd="0.25" class="mini-btn spd-btn">0.25×</button>
-                <button data-spd="0.5" class="mini-btn spd-btn">0.5×</button>
-                <button data-spd="1" class="mini-btn spd-btn active">1×</button>
+            <div class="prestige-rebirth-box">
+              <div>
+                <div id="lbl-prestige-hint" style="font-size:13px;font-weight:700;">推进至 50 层以上解锁重构</div>
+                <div id="lbl-prestige-meta" class="muted" style="font-size:11px;">累计重构 0 次 · 历史总结晶 0</div>
+              </div>
+              <button id="btn-do-prestige" class="primary-btn gold" disabled>✨ 立即重构 (+0 结晶)</button>
+            </div>
+            <div id="prestige-upgrade-list" class="prestige-upgrade-list"></div>
+          </div>
+
+          <div id="utab-lab" class="util-body hidden">
+            <div id="lab-locked-notice" class="lab-locked-notice hidden">
+              当前处于正式模式，为防止污染战绩与进度，以下刷怪与调试工具仅在【实验室】生效。
+              <button id="btn-switch-to-lab" class="mini-btn gold">保存当前进度并切入实验室</button>
+            </div>
+            <div id="lab-controls-wrap">
+              <div class="quick-row">
+                <button data-spawn="mixed" class="mini-btn spawn-btn active">混合波</button>
+                <button data-spawn="swarm" class="mini-btn spawn-btn">蜂群蛇潮</button>
+                <button data-spawn="shield_sniper" class="mini-btn spawn-btn">盾墙狙击</button>
+                <button data-spawn="portal_blink" class="mini-btn spawn-btn">传送瞬影</button>
+                <button data-spawn="elite" class="mini-btn spawn-btn">三精英(带词条)</button>
+                <button data-spawn="boss" class="mini-btn spawn-btn">50层Boss</button>
+                <button data-spawn="boss100" class="mini-btn spawn-btn">百层Boss</button>
+                <button data-spawn="boss150" class="mini-btn spawn-btn">150层Boss</button>
+                <button data-spawn="boss200" class="mini-btn spawn-btn">200层糖包</button>
+                <button data-spawn="boss_derp" class="mini-btn spawn-btn">250层降智龙</button>
+                <button data-spawn="dummies" class="mini-btn spawn-btn">折光靶阵</button>
+              </div>
+              <div class="lab-boss-row">
+                <label id="lbl-lab-spell" for="sel-lab-spell">东方符卡单练（18主面 + 8隐藏Extra）</label>
+                <div class="lab-boss-controls">
+                  <select id="sel-lab-spell" class="lab-select"></select>
+                  <button id="btn-lab-practice-spell" class="mini-btn cyan-outline">🎯 单练此符卡</button>
+                </div>
+              </div>
+              <div class="lab-boss-row">
+                <label>隐藏 Extra 7 面直通车（降智龙 & 糖包）</label>
+                <div class="lab-boss-controls">
+                  <button id="btn-lab-launch-extra" class="mini-btn pink">★ 直通 Extra 7 面</button>
+                  <button id="btn-lab-dev-toggle" class="mini-btn gold">DEV 全解锁: 开</button>
+                </div>
+              </div>
+              <div class="lab-boss-row">
+                <label for="sel-lab-boss">增量 Boss 角色轮换 / 指定</label>
+                <div class="lab-boss-controls">
+                  <select id="sel-lab-boss" class="lab-select">
+                    <option value="auto">自动轮换（50/100/150/200+ 全员）</option>
+                  </select>
+                  <button id="btn-lab-spawn-boss" class="mini-btn pink">✦ 召唤 Boss</button>
+                </div>
+              </div>
+              <div id="sandbox-hp-row" class="slider-row">
+                <label>敌人坦度 <strong id="lbl-hp-scale">1×</strong></label>
+                <div class="speed-btns">
+                  <button data-hpscale="0.5" class="mini-btn hp-btn">0.5×</button>
+                  <button data-hpscale="1" class="mini-btn hp-btn active">1×</button>
+                  <button data-hpscale="3" class="mini-btn hp-btn">3×</button>
+                  <button data-hpscale="10" class="mini-btn hp-btn">10×</button>
+                </div>
+              </div>
+              <div class="slider-row">
+                <label>时间流速 <strong id="lbl-speed">1.0×</strong></label>
+                <div class="speed-btns">
+                  <button data-spd="0.25" class="mini-btn spd-btn">0.25×</button>
+                  <button data-spd="0.5" class="mini-btn spd-btn">0.5×</button>
+                  <button data-spd="1" class="mini-btn spd-btn active">1×</button>
+                </div>
               </div>
             </div>
           </div>
 
           <div id="utab-art" class="util-body hidden">
-            <div class="art-preview-controls">
-              <button id="btn-art-toggle-sprites" class="mini-btn active">线稿精灵: 开</button>
-              <button id="btn-art-toggle-backdrop" class="mini-btn active">底壳衬底: 暗色半透明 (防穿帮)</button>
-              <button id="btn-art-spawn-boss" class="mini-btn pink">✦ 召唤白紫龙娘 Boss + 登场立绘</button>
+            <div class="roster-toolbar">
+              <div class="roster-tier-switch">
+                <button data-rtier="q" class="seg-btn rtier-btn active">Q版（二头身）</button>
+                <button data-rtier="chibi" class="seg-btn rtier-btn">少女版</button>
+                <button data-rtier="adult" class="seg-btn rtier-btn">成女版</button>
+              </div>
+              <div class="roster-quick-toggles">
+                <button id="btn-art-toggle-sprites" class="mini-btn active">像素精灵: 开</button>
+                <button id="btn-art-toggle-afterimage" class="mini-btn active">主题残影: 开</button>
+                <button id="btn-art-toggle-cutin" class="mini-btn active">立绘Cut-in: 开</button>
+              </div>
             </div>
-            <div class="art-showcase-grid">
-              <div class="art-card cyan">
-                <div class="art-card-head">
-                  <strong>主角 · Q版鲸鱼娘</strong>
-                  <span class="art-tag">冰蓝星穹线稿</span>
-                </div>
-                <div class="art-stage portrait-stage">
-                  <img src="/assets/portraits/player_whale_portrait.png" alt="鲸鱼娘透明线稿立绘" />
-                  <span class="art-caption">精细透明线稿立绘</span>
-                </div>
-                <div class="art-sprite-strip">
-                  <div class="art-sprite-box">
-                    <img class="sprite-real-player" src="/assets/sprites/player_whale_sprite.png" alt="鲸鱼娘局内精灵" />
-                    <span>局内实寸 (~64px)</span>
+
+            <div class="roster-layout">
+              <div id="roster-detail" class="roster-detail">
+                <div class="roster-detail-head">
+                  <div class="roster-detail-title">
+                    <span id="roster-detail-dot" class="roster-color-dot"></span>
+                    <strong id="roster-detail-name">DeepSeek 鲸鱼娘</strong>
                   </div>
-                  <div class="art-sprite-box">
-                    <img class="sprite-zoom-player" src="/assets/sprites/player_whale_sprite.png" alt="鲸鱼娘放大精灵" />
-                    <span>2× 特征细节 (鲸耳/呆毛/鲸鱼徽章/尾鳍)</span>
+                  <div id="roster-detail-badges" class="roster-detail-badges"></div>
+                </div>
+
+                <div class="roster-detail-stage">
+                  <img id="roster-detail-portrait" class="roster-detail-portrait" src="/assets/portraits/roster/deepseek.webp" alt="角色立绘" />
+                  <div class="roster-tier-strip">
+                    <button type="button" data-preview-tier="q" class="roster-tier-card active" title="悬停看侧飞动画，点击切换">
+                      <div id="roster-preview-q" class="sheet-anim-box pixel-sprite"></div>
+                      <span>Q版 · 8帧</span>
+                    </button>
+                    <button type="button" data-preview-tier="chibi" class="roster-tier-card" title="悬停看侧飞动画，点击切换">
+                      <div id="roster-preview-chibi" class="sheet-anim-box pixel-sprite"></div>
+                      <span>少女版 · 8帧</span>
+                    </button>
+                    <button type="button" data-preview-tier="adult" class="roster-tier-card" title="悬停看侧飞动画，点击切换">
+                      <div id="roster-preview-adult" class="sheet-anim-box pixel-sprite"></div>
+                      <span>成女版 · 8帧</span>
+                    </button>
                   </div>
+                </div>
+
+                <div id="roster-combat-profile" class="roster-combat-profile"></div>
+
+                <div class="roster-detail-actions">
+                  <button id="btn-roster-set-player" class="mini-btn accent">✦ 设为自机出战</button>
+                  <button id="btn-roster-set-boss" class="mini-btn pink">⚔ 实验室召唤 Boss</button>
+                  <button id="btn-roster-preview-cutin" class="mini-btn gold">✨ 试看 Cut-in</button>
                 </div>
               </div>
-              <div class="art-card violet">
-                <div class="art-card-head">
-                  <strong>Boss · Q版白紫龙娘</strong>
-                  <span class="art-tag">白紫全息线稿</span>
-                </div>
-                <div class="art-stage portrait-stage">
-                  <img src="/assets/portraits/boss_dragon_portrait.png" alt="白紫龙娘透明线稿立绘" />
-                  <span class="art-caption">Boss 登场精细线稿立绘</span>
-                </div>
-                <div class="art-sprite-strip">
-                  <div class="art-sprite-box">
-                    <img class="sprite-real-boss" src="/assets/sprites/boss_dragon_sprite.png" alt="白紫龙娘局内精灵" />
-                    <span>局内实寸 (~135px)</span>
-                  </div>
-                  <div class="art-sprite-box">
-                    <img class="sprite-zoom-boss" src="/assets/sprites/boss_dragon_sprite.png" alt="白紫龙娘细节精灵" />
-                    <span>特征 (龙角/花结发饰/蝠翼/鳞尾/白眼)</span>
-                  </div>
-                </div>
-              </div>
+
+              <div id="roster-grid" class="roster-grid"></div>
             </div>
           </div>
 
@@ -305,8 +533,9 @@
               </div>
             </div>
             <div class="quick-row">
-              <button id="btn-lineart-sprites" class="mini-btn active">线稿精灵通道: 开</button>
-              <button id="btn-sprite-backdrop" class="mini-btn active">半透明底壳衬底: 开</button>
+              <button id="btn-lineart-sprites" class="mini-btn active">角色像素精灵: 开</button>
+              <button id="btn-afterimages" class="mini-btn active">角色主题残影: 开</button>
+              <button id="btn-cutin-toggle" class="mini-btn active">立绘 Cut-in 演出: 开</button>
               <button id="btn-bloom-toggle" class="mini-btn active">选择性辉光: 开</button>
               <button id="btn-float-text" class="mini-btn active">伤害飘字: 开</button>
               <button id="btn-always-hitbox" class="mini-btn">常显判定点: 关</button>
@@ -335,11 +564,14 @@
               <label>SFX 音量 <strong id="lbl-sfx-vol">44%</strong></label>
               <input id="rng-sfx-vol" type="range" min="0" max="100" value="44" />
             </div>
+            <div class="quick-row" style="margin-top:8px;">
+              <button id="btn-clear-save" class="mini-btn" style="color:#fda4af;border-color:rgba(244,63,94,0.4);">🗑 清除增量存档</button>
+            </div>
           </div>
         </div>
       </div>
 
-      <!-- Special Evolution 3-Choice Modal (Pauses combat cleanly; supports 1/2/3, mouse, touch!) -->
+      <!-- Special Evolution 3-Choice Modal -->
       <div id="evolution-modal" class="evo-overlay hidden">
         <div class="evo-panel">
           <div class="evo-head">
@@ -350,19 +582,79 @@
         </div>
       </div>
 
-      <!-- Clean Start Overlay (unlocks WebAudio + lets user pick Sandbox vs Endless immediately) -->
+      <!-- Unified Three-Pillar Title Hub Overlay -->
       <div id="start-overlay" class="start-overlay">
-        <div class="start-card">
-          <div class="start-badge">12系奇观武器 × 8跨武器共鸣 × 50/100/150/200层秘阵Boss × 丝带拖尾</div>
-          <h1>幻想棱镜 · 增量弹幕</h1>
-          <p class="start-desc">
-            多级棱镜折射激光网 × 高压分形磁暴雷柱 × 和风绮丽满屏几何弹幕<br />
-            纯无尽 50/100/150/200 层里程碑 · 站桩可稳推 · <strong>Shift 精准擦弹</strong> 极速爆发 · 动态演进街机 BGM
-          </p>
-          <div class="start-actions">
-            <button id="start-continue" class="primary-btn emerald hidden">继续上次无尽进度</button>
-            <button id="start-sandbox" class="primary-btn gold">进入特效实验室（立刻体验满屏棱镜/磁暴/花瓣）</button>
-            <button id="start-arcade" class="primary-btn cyan">开始全新无尽推进（从深度 1 滚雪球）</button>
+        <div class="start-card start-hub-card">
+          <div id="start-badge" class="start-badge" title="连点 5 次可切换隐藏开发测试开关">
+            <span>18角色 × 3形态动态像素 · 三板块统一架构</span>
+            <span id="dev-mode-pill" style="margin-left:8px;padding:1px 7px;border-radius:999px;font-size:11px;border:1px solid rgba(250,204,21,0.55);color:#fef08a;background:rgba(250,204,21,0.14);cursor:pointer;">DEV</span>
+          </div>
+          <h1>幻想棱镜 · Prism Danmaku</h1>
+
+          <div class="start-roster-strip">
+            <div class="start-char-stepper">
+              <button id="btn-start-prev-char" class="mini-btn" title="上一位角色">◀</button>
+              <img id="start-char-sprite" class="pixel-sprite start-char-thumb" src="/assets/sprites/roster/q/deepseek_q.png" alt="当前自机" />
+              <button id="btn-start-next-char" class="mini-btn" title="下一位角色">▶</button>
+            </div>
+            <div class="start-char-meta">
+              <strong id="start-char-name">DeepSeek 鲸鱼娘</strong>
+              <div class="start-tier-pills">
+                <button data-stier="q" class="mini-btn stier-btn active">Q版</button>
+                <button data-stier="chibi" class="mini-btn stier-btn">少女</button>
+                <button data-stier="adult" class="mini-btn stier-btn">成女</button>
+              </div>
+            </div>
+            <div class="start-roster-actions">
+              <button id="btn-start-gallery" class="mini-btn pink">🎭 战斗图鉴</button>
+              <button id="btn-start-archive" class="mini-btn cyan-outline">🏆 档案</button>
+            </div>
+          </div>
+
+          <div class="pillar-grid">
+            <!-- Pillar 2: Incremental Mode -->
+            <div class="pillar-card pillar-inc">
+              <div class="pillar-head">
+                <span class="pillar-tag cyan">增量推进</span>
+                <strong>无尽刷宝 · 永不退层</strong>
+              </div>
+              <p>1专属主武 + 3副武 + 4进阶大招 · 频率封顶溢出转伤 · 200层糖包 &amp; 降智龙隐藏奇袭 · 50层棱镜重构</p>
+              <div class="pillar-btns">
+                <button id="start-continue" class="primary-btn emerald hidden">继续无尽存档</button>
+                <button id="start-arcade" class="primary-btn cyan">开始全新无尽推进</button>
+              </div>
+            </div>
+
+            <!-- Pillar 3: Touhou STG Mode -->
+            <div class="pillar-card pillar-th">
+              <div class="pillar-head">
+                <span class="pillar-tag pink">东方模式</span>
+                <strong>6 面经典 + 隐藏 Extra 7 面</strong>
+              </div>
+              <p>18自机专属子机与灵击 · 6面Q版Boss + 降智龙/糖包隐藏7面 · 26张符卡、全员彩蛋对话与多结局剧情</p>
+              <div class="th-diff-row">
+                <button data-thdiff="easy" class="mini-btn thdiff-btn">Easy</button>
+                <button data-thdiff="normal" class="mini-btn thdiff-btn active">Normal</button>
+                <button data-thdiff="hard" class="mini-btn thdiff-btn">Hard</button>
+                <button data-thdiff="lunatic" class="mini-btn thdiff-btn">Lunatic</button>
+              </div>
+              <div class="pillar-btns">
+                <button id="start-touhou" class="primary-btn pink-grad">✦ 进入东方 6 面挑战</button>
+                <button id="start-touhou-extra" class="primary-btn gold" style="margin-top:6px;">★ Extra 7面 · 降智龙 & 糖包</button>
+              </div>
+            </div>
+
+            <!-- Pillar 1: Lab Mode -->
+            <div class="pillar-card pillar-lab">
+              <div class="pillar-head">
+                <span class="pillar-tag gold">实验室</span>
+                <strong>全功能调试与单卡练习</strong>
+              </div>
+              <p>独立隔离零污染 · 12武器全开调参/坦度/规则模拟 · 刷怪与隐藏Boss · 26 张符卡一键单练</p>
+              <div class="pillar-btns">
+                <button id="start-sandbox" class="primary-btn gold">进入特效实验室</button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
