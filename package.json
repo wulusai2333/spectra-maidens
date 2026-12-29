@@ -16,7 +16,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "check:boundaries": "node tools/check-boundaries.mjs",
-    "check:assets": "node tools/check-assets.mjs"
+    "check:assets": "node tools/check-assets.mjs",
+    "pack:offline": "node tools/pack-offline.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",

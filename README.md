@@ -25,7 +25,7 @@
    - 发布版（`pnpm build` / `?release=1`）自动隐藏并封禁一切实验室入口，Extra 7 面需通关任意难度 6 面解锁（或连点大厅徽章 5 次开启隐藏测试开关）。
 
 ### 引擎、视听与 54 形象生态
-- **确定性 60Hz SoA 模拟引擎**（`@danmaku/engine`）：零 GC 热路径、大数运算（`BigNum`）、种子可复现、本地自动存盘与退页即存。
+- **确定性 60Hz SoA 模拟引擎**（`@danmaku/engine`）：零 GC 热路径、大数运算（`BigNum`）、种子可复现、本地自动存盘与退页即存，内置 **🤖 超级 AI 观战托管（电子斗蛐蛐）**，支持零作弊纯输入微操穿弹缝、激光闪避、冲顶收点与 10 帧绝境决死。
 - **WebGL2 程序化 SDF + 54 套 8 帧像素精灵渲染管线**（`@danmaku/render-webgl`）：
   - 18 角色 × 3 档形态（Q 版小怪 / 少女版精英与中 Boss / 成女版旗舰 Boss）全部上岗，画廊升级为「全息战斗图鉴」（语录、小传、六维手感数值条与 Boss 符卡收集联动）。
 - **纯程序化 WebAudio 街机音合成器**（`@danmaku/audio`）：18 种节流街机 SFX、4 档动态演进 BGM、Extra 7 面高张力 G# 小调专属变奏、16 复音上限与切后台自动挂起。
@@ -46,8 +46,9 @@ pnpm dev                 # 启动 Vite 开发服（默认 http://127.0.0.1:5173/
 pnpm check:boundaries    # 架构分层边界检查（core 零领域词 / engine 不依赖 content / 渲染音频只读）
 pnpm check:assets        # 全员 18×3 静态精灵 + 54 动态表 + 立绘零断链校验
 pnpm typecheck           # 全仓 TypeScript 严格类型检查
-pnpm test                # 运行 Vitest 全量自动化单测（13 文件 / 65 用例）
+pnpm test                # 运行 Vitest 全量自动化单测（14 文件 / 70 用例）
 pnpm build               # 生产构建（输出至 apps/web/dist）
+pnpm pack:offline        # 打出 ~8MB 绿色免安装离线包（含零依赖 双击开玩.bat，输出至 release/）
 ```
 
 ---

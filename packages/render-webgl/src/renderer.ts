@@ -167,12 +167,20 @@ export class WebGLDanmakuRenderer {
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
-    const gl = canvas.getContext('webgl2', {
-      alpha: false,
-      antialias: true,
-      powerPreference: 'high-performance',
-      desynchronized: true,
-    });
+    // IMPORTANT: Never pass `desynchronized: true` on WebGL2!
+    // Mobile Chrome / WeChat / Android / iOS tiled GPUs frequently present a solid black canvas with it.
+    const isMobileGpu =
+      typeof window !== 'undefined' &&
+      ((window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
+        /Android|iPhone|iPad|iPod|Mobile|MicroMessenger/i.test(navigator.userAgent || ''));
+    const gl =
+      canvas.getContext('webgl2', {
+        alpha: false,
+        antialias: !isMobileGpu,
+        powerPreference: isMobileGpu ? 'default' : 'high-performance',
+      }) ||
+      canvas.getContext('webgl2', { alpha: false, antialias: false }) ||
+      canvas.getContext('webgl2');
     if (!gl) throw new Error('WebGL2 is required to render this game.');
     this.gl = gl;
 
@@ -338,29 +346,41 @@ export class WebGLDanmakuRenderer {
    * Includes generation tracking so rapid character swaps never overwrite newer selections.
    * Graceful fallback: until loaded (or if missing), the slot renders via procedural SDF.
    */
-  loadSpriteTexture(slotId: number, url: string, pixelArt?: boolean): Promise<boolean> {
+  loadSpriteTexture(slotId: number, url: string, pixelArt?: boolean, timeoutMs = 12000): Promise<boolean> {
     const gen = (this.spriteLoadGen.get(slotId) ?? 0) + 1;
     this.spriteLoadGen.set(slotId, gen);
     return new Promise((resolve) => {
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        resolve(ok);
+      };
       const img = new Image();
       img.crossOrigin = 'anonymous';
+      const timer = window.setTimeout(() => {
+        img.onload = null;
+        img.onerror = null;
+        done(false);
+      }, timeoutMs);
       img.onload = () => {
         if (this.spriteLoadGen.get(slotId) !== gen) {
-          resolve(false);
+          done(false);
           return;
         }
         const tex = this.uploadImageTexture(img, pixelArt);
         if (!tex) {
-          resolve(false);
+          done(false);
           return;
         }
         const prev = this.spriteTextures.get(slotId);
         if (prev) this.gl.deleteTexture(prev.tex);
         const aspect = img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 1.0;
         this.spriteTextures.set(slotId, { tex, aspect });
-        resolve(true);
+        done(true);
       };
-      img.onerror = () => resolve(false);
+      img.onerror = () => done(false);
       img.src = url;
     });
   }
@@ -535,7 +555,7 @@ export class WebGLDanmakuRenderer {
     // ---- L1: Full-Bleed Deep-Space Background & Edge Flash ----
     gl.disable(gl.BLEND);
     gl.useProgram(this.bgProg);
-    gl.bindVertexArray(this.emptyVao);
+    gl.bindVertexArray(this.spriteVao);
     gl.uniform1f(this.bgU.uTime!, snap.timeSec);
     gl.uniform1f(this.bgU.uHue!, snap.paletteHue);
     gl.uniform1f(this.bgU.uBoss!, snap.majorEncounterActive ? 1.0 : 0.0);

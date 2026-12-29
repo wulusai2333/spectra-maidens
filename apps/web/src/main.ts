@@ -9,6 +9,7 @@ import {
   getPrestigeUpgradeCost,
   PRESTIGE_UPGRADE_DEFS,
   rosterSpriteSlot,
+  SuperAutoPilot,
   TOUHOU_DIFFICULTIES,
   type AutoPlayPreset,
   type BuffStrategy,
@@ -200,7 +201,19 @@ function saveRunToStorage(state: GameSaveState): boolean {
   }
 }
 
+function detectMobileDevice(): boolean {
+  const coarse = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+  const uaMobile = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile|HarmonyOS|MicroMessenger/i.test(navigator.userAgent || '');
+  const narrow = typeof window !== 'undefined' && window.innerWidth <= 820;
+  return Boolean(coarse || uaMobile || narrow);
+}
+
+function isWeChatOrInAppBrowser(): boolean {
+  return typeof navigator !== 'undefined' && /MicroMessenger|QQ\//i.test(navigator.userAgent || '');
+}
+
 function loadPrefs(): UserPrefs {
+  const isMobile = detectMobileDevice();
   const defaults: UserPrefs = {
     bgmVol: 36,
     sfxVol: 44,
@@ -215,7 +228,7 @@ function loadPrefs(): UserPrefs {
     cutinsEnabled: true,
     floatTextEnabled: true,
     dragSensPct: 100,
-    qualityTier: 'high',
+    qualityTier: isMobile ? 'medium' : 'high',
     autoEvolutionMode: 'important',
     buffStrategy: 'offense',
     playerCharId: 'deepseek',
@@ -277,14 +290,55 @@ function formatScore9(score: number): string {
 }
 
 function bootstrap(): void {
+  const syncMobileAttr = () => {
+    document.body.dataset.mobile = detectMobileDevice() ? '1' : '0';
+  };
+  syncMobileAttr();
+
+  const bootLoaderEl = document.getElementById('boot-loader')!;
+  const bootStatusEl = document.getElementById('boot-status')!;
+  const bootBarFillEl = document.getElementById('boot-bar-fill')!;
+  const bootCountEl = document.getElementById('boot-count')!;
+  const bootPctEl = document.getElementById('boot-pct')!;
+  const bootWechatTipEl = document.getElementById('boot-wechat-tip')!;
+  const bootActionsEl = document.getElementById('boot-actions')!;
+  const btnBootRetry = document.getElementById('btn-boot-retry')!;
+  const btnBootSkip = document.getElementById('btn-boot-skip')!;
+  if (isWeChatOrInAppBrowser()) {
+    bootWechatTipEl.classList.remove('hidden');
+  }
+
+  let bootReady = false;
+  const setBootProgress = (done: number, total: number, statusText: string) => {
+    const safeTotal = Math.max(1, total);
+    const pct = Math.min(100, Math.round((done / safeTotal) * 100));
+    bootBarFillEl.style.width = `${Math.max(4, pct)}%`;
+    bootCountEl.textContent = `${Math.min(done, safeTotal)} / ${safeTotal}`;
+    bootPctEl.textContent = `${pct}%`;
+    bootStatusEl.textContent = statusText;
+  };
+  const dismissBootLoader = () => {
+    if (bootReady) return;
+    bootReady = true;
+    bootLoaderEl.classList.add('fade-out');
+    window.setTimeout(() => bootLoaderEl.classList.add('hidden'), 260);
+  };
+
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
   const textCanvas = document.getElementById('text-canvas') as HTMLCanvasElement;
   const catalog = buildDefaultCatalog();
   const world = new GameWorld(catalog, { mode: 'sandbox', seed: 2026 });
-  const renderer = new WebGLDanmakuRenderer(canvas);
-  void renderer.loadSpriteTexture(SPRITE_AVATAR_A, assetUrl('/assets/sprites/player_whale_pixel.png'), true);
-  void renderer.loadSpriteTexture(SPRITE_MAJOR_A, assetUrl('/assets/sprites/boss_dragon_pixel.png'), true);
-  void renderer.loadRigManifest(assetUrl('/assets/sprites/rig-manifest.json'));
+  const autoPilot = new SuperAutoPilot();
+  let autoPilotEnabled = false;
+  let renderer: WebGLDanmakuRenderer;
+  try {
+    renderer = new WebGLDanmakuRenderer(canvas);
+  } catch (err) {
+    bootStatusEl.textContent = `当前浏览器不支持 WebGL2 渲染（${err instanceof Error ? err.message : 'WebGL2 unavailable'}），请更换 Chrome / Safari / Edge 等现代浏览器打开。`;
+    bootBarFillEl.style.width = '100%';
+    bootPctEl.textContent = 'ERR';
+    return;
+  }
   const floatText = new FloatingTextOverlay(textCanvas);
   const audio = new ArcadeAudioEngine();
 
@@ -444,6 +498,12 @@ function bootstrap(): void {
   const btnRosterSetBoss = document.getElementById('btn-roster-set-boss')!;
   const btnRosterPreviewCutin = document.getElementById('btn-roster-preview-cutin')!;
   const spellBanner = document.getElementById('spell-banner')!;
+  const autopilotBadge = document.getElementById('autopilot-badge')!;
+  const autopilotTacticEl = document.getElementById('autopilot-tactic')!;
+  const btnThAutopilot = document.getElementById('btn-th-autopilot')!;
+  const btnIncAutopilot = document.getElementById('btn-inc-autopilot')!;
+  const btnHubAutopilot = document.getElementById('btn-hub-autopilot')!;
+  const ptAutopilotBtn = document.getElementById('pt-autopilot-btn')!;
   const evolutionModal = document.getElementById('evolution-modal')!;
   const evoCardsEl = document.getElementById('evo-cards')!;
   const btnEvolution = document.getElementById('btn-evolution')!;
@@ -489,6 +549,7 @@ function bootstrap(): void {
   const btnAutoOd = document.getElementById('btn-auto-od')!;
 
   const isAnyBlockingOverlayOpen = (): boolean =>
+    !bootLoaderEl.classList.contains('hidden') ||
     !startOverlay.classList.contains('hidden') ||
     !evolutionModal.classList.contains('hidden') ||
     !utilityModal.classList.contains('hidden') ||
@@ -533,6 +594,39 @@ function bootstrap(): void {
     audio.setState(world.paused, snapshot.majorEncounterActive, snapshot.tierLevel);
   }
 
+  function applyAutoPilotUi(): void {
+    const on = autoPilotEnabled;
+    const panelText = on ? '🤖 AI 观战: 开' : '🤖 AI 观战: 关';
+    btnThAutopilot.textContent = panelText;
+    btnIncAutopilot.textContent = panelText;
+    btnHubAutopilot.textContent = on ? '🤖 斗蛐蛐: 开' : '🤖 斗蛐蛐: 关';
+    btnThAutopilot.classList.toggle('active', on);
+    btnIncAutopilot.classList.toggle('active', on);
+    btnHubAutopilot.classList.toggle('active', on);
+    ptAutopilotBtn.classList.toggle('active', on);
+    autopilotBadge.classList.toggle('hidden', !on || !startOverlay.classList.contains('hidden'));
+    if (on) {
+      input.clearAll();
+      autopilotTacticEl.textContent = autoPilot.tactic;
+    }
+  }
+
+  function toggleAutoPilot(): void {
+    autoPilotEnabled = !autoPilotEnabled;
+    autoPilot.reset();
+    if (autoPilotEnabled && world.mode === 'arcade' && world.getHudTelemetry().pendingEvolutionChoices) {
+      world.chooseEvolution(0);
+      evolutionModal.classList.add('hidden');
+    }
+    applyAutoPilotUi();
+  }
+
+  btnThAutopilot.addEventListener('click', toggleAutoPilot);
+  btnIncAutopilot.addEventListener('click', toggleAutoPilot);
+  btnHubAutopilot.addEventListener('click', toggleAutoPilot);
+  ptAutopilotBtn.addEventListener('click', toggleAutoPilot);
+  applyAutoPilotUi();
+
   function persistArcadeIfNeeded(reason: string): void {
     if (world.mode !== 'arcade') return;
     if (saveRunToStorage(world.exportSaveState())) {
@@ -562,6 +656,7 @@ function bootstrap(): void {
     world.paused = false;
     refreshContinueButton();
     startOverlay.classList.remove('hidden');
+    applyAutoPilotUi();
   }
 
   function switchMode(
@@ -576,6 +671,7 @@ function bootstrap(): void {
       persistArcadeIfNeeded('切模式');
     }
     audio.unlock();
+    autoPilot.reset();
     renderer.clearVfx();
     floatText.clear();
     lastBossCutinKey = '';
@@ -1470,7 +1566,15 @@ function bootstrap(): void {
         evoTel = world.getHudTelemetry();
       }
     }
+    if (autoPilotEnabled && evoTel.mode === 'arcade' && evoTel.pendingEvolutionChoices) {
+      world.chooseEvolution(0);
+      evoTel = world.getHudTelemetry();
+    }
     renderEvolutionModal(evoTel);
+    autopilotBadge.classList.toggle('hidden', !autoPilotEnabled || !startOverlay.classList.contains('hidden'));
+    if (autoPilotEnabled) {
+      autopilotTacticEl.textContent = autoPilot.tactic;
+    }
 
     if (lblAutoLast.textContent !== tel.lastAutoPurchaseText) lblAutoLast.textContent = tel.lastAutoPurchaseText;
     if (lblAutoNext.textContent !== tel.nextAutoPurchaseText) lblAutoNext.textContent = tel.nextAutoPurchaseText;
@@ -2119,21 +2223,6 @@ function bootstrap(): void {
     }
     selLabBoss.value = prefs.bossPinId;
 
-    // 54-Sprite Multi-Tier Ecology Preloader (Q 100..117, Chibi 200..217, Adult 300..317)!
-    // Runs asynchronously after primary avatar/boss mount so startup stays instant.
-    const preloadAll54 = async () => {
-      for (const tier of PIXEL_ROSTER_TIERS) {
-        for (const ch of manifest.characters) {
-          const slotId = rosterSpriteSlot(ch.id, tier);
-          if (slotId <= 0) continue;
-          const runtime = resolveCharacterRuntimeSprite(ch, tier);
-          void renderer.applySlotAppearance(slotId, runtime.url, characterToBaseMetrics(ch, 'major', tier));
-        }
-        await new Promise((r) => window.setTimeout(r, 40));
-      }
-    };
-    void preloadAll54();
-
     rosterGridEl.innerHTML = '';
     rosterCardRefs.length = 0;
     for (const ch of manifest.characters) {
@@ -2166,13 +2255,142 @@ function bootstrap(): void {
     applyPlayerSelection(prefs.playerCharId, prefs.playerTier, false);
   }
 
-  void fetch(assetUrl('/assets/sprites/pixel-roster.json'))
-    .then((res) => (res.ok ? res.json() : null))
-    .then((raw) => {
-      const parsed = parsePixelRosterManifest(raw);
-      if (parsed) mountRosterManifest(rebaseRosterManifest(parsed));
-    })
-    .catch(() => {});
+  // Startup Resource Preloader: loads manifests + all 54 runtime pixel sprite sheets via a
+  // polite 6-connection pool with 1x auto-retry before unlocking gameplay!
+  let failedPreloadTasks: Array<() => Promise<boolean>> = [];
+
+  async function runStartupPreload(): Promise<void> {
+    bootActionsEl.classList.add('hidden');
+    failedPreloadTasks = [];
+    const slowTimer = window.setTimeout(() => {
+      if (!bootReady) bootActionsEl.classList.remove('hidden');
+    }, 9000);
+
+    const totalBase = 3; // rig-manifest + 2 default fallback sprites + pixel-roster.json
+    let doneCount = 0;
+    let totalCount = totalBase + 54;
+    setBootProgress(0, totalCount, '正在读取角色清单与基础精灵…');
+
+    const loadWithRetry = async (fn: () => Promise<boolean>): Promise<boolean> => {
+      const ok1 = await fn();
+      if (ok1) return true;
+      await new Promise((r) => window.setTimeout(r, 250));
+      return fn();
+    };
+
+    const [, , , rosterRaw] = await Promise.all([
+      renderer.loadSpriteTexture(SPRITE_AVATAR_A, assetUrl('/assets/sprites/player_whale_pixel.png'), true).finally(() => {
+        doneCount++;
+        setBootProgress(doneCount, totalCount, '正在装载默认角色与基础贴图…');
+      }),
+      renderer.loadSpriteTexture(SPRITE_MAJOR_A, assetUrl('/assets/sprites/boss_dragon_pixel.png'), true).finally(() => {
+        doneCount++;
+        setBootProgress(doneCount, totalCount, '正在装载默认角色与基础贴图…');
+      }),
+      renderer.loadRigManifest(assetUrl('/assets/sprites/rig-manifest.json')).finally(() => {
+        doneCount++;
+        setBootProgress(doneCount, totalCount, '正在解析像素角色清单…');
+      }),
+      fetch(assetUrl('/assets/sprites/pixel-roster.json'))
+        .then((res) => (res.ok ? res.json() : null))
+        .catch(() => null),
+    ]);
+
+    const parsed = parsePixelRosterManifest(rosterRaw);
+    if (!parsed) {
+      window.clearTimeout(slowTimer);
+      setBootProgress(doneCount, totalCount, '角色清单读取失败，可重试或以纯几何 SDF 模式先玩');
+      bootActionsEl.classList.remove('hidden');
+      return;
+    }
+
+    const rebased = rebaseRosterManifest(parsed);
+    mountRosterManifest(rebased);
+
+    const jobs: Array<{ label: string; run: () => Promise<boolean> }> = [];
+    // Prioritize active player's chosen character first, then Q -> Chibi -> Adult tiers
+    const activeChar = findRosterCharacter(rebased, prefs.playerCharId);
+    const seenSlots = new Set<number>();
+    const enqueueSlot = (ch: PixelRosterCharacter, tier: PixelRosterTier) => {
+      const slotId = rosterSpriteSlot(ch.id, tier);
+      if (slotId <= 0 || seenSlots.has(slotId)) return;
+      seenSlots.add(slotId);
+      const runtime = resolveCharacterRuntimeSprite(ch, tier);
+      const metrics = characterToBaseMetrics(ch, 'major', tier);
+      jobs.push({
+        label: `${ch.name.split(' ')[0] || ch.id} (${tier === 'q' ? 'Q版' : tier === 'chibi' ? '少女' : '成女'})`,
+        run: () => renderer.applySlotAppearance(slotId, runtime.url, metrics),
+      });
+    };
+    if (activeChar) {
+      enqueueSlot(activeChar, prefs.playerTier);
+      for (const t of PIXEL_ROSTER_TIERS) enqueueSlot(activeChar, t);
+    }
+    for (const tier of PIXEL_ROSTER_TIERS) {
+      for (const ch of rebased.characters) enqueueSlot(ch, tier);
+    }
+
+    totalCount = totalBase + jobs.length;
+    setBootProgress(doneCount, totalCount, `正在预热 ${jobs.length} 套 8 帧像素精灵表…`);
+
+    const concurrency = detectMobileDevice() ? 5 : 6;
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < jobs.length) {
+        const job = jobs[cursor++]!;
+        const ok = await loadWithRetry(job.run);
+        if (!ok) failedPreloadTasks.push(job.run);
+        doneCount++;
+        setBootProgress(doneCount, totalCount, `正在预热像素精灵：${job.label}`);
+      }
+    };
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    window.clearTimeout(slowTimer);
+
+    // Ensure selected avatar & current boss slots are bound with loaded textures
+    applyPlayerSelection(prefs.playerCharId, prefs.playerTier, false);
+
+    if (failedPreloadTasks.length === 0) {
+      setBootProgress(totalCount, totalCount, '全部 54 套动态像素精灵加载完成，欢迎进入幻想棱镜！');
+      window.setTimeout(dismissBootLoader, 180);
+    } else {
+      setBootProgress(
+        totalCount - failedPreloadTasks.length,
+        totalCount,
+        `已加载 ${totalCount - failedPreloadTasks.length}/${totalCount} 项（${failedPreloadTasks.length} 项网络超时，可重试或直接进入）`,
+      );
+      bootActionsEl.classList.remove('hidden');
+    }
+  }
+
+  btnBootRetry.addEventListener('click', () => {
+    if (failedPreloadTasks.length === 0 && !rosterManifest) {
+      void runStartupPreload();
+      return;
+    }
+    const pending = failedPreloadTasks.slice();
+    failedPreloadTasks = [];
+    bootActionsEl.classList.add('hidden');
+    void (async () => {
+      let okCount = 0;
+      for (const fn of pending) {
+        const ok = await fn();
+        if (ok) okCount++;
+        else failedPreloadTasks.push(fn);
+        setBootProgress(okCount, pending.length, `正在重试剩余资源 (${okCount}/${pending.length})…`);
+      }
+      if (failedPreloadTasks.length === 0) {
+        setBootProgress(pending.length, pending.length, '全部资源重试成功！');
+        window.setTimeout(dismissBootLoader, 160);
+      } else {
+        setBootProgress(okCount, pending.length, `仍有 ${failedPreloadTasks.length} 项超时，可直接进入游戏（缺失项自动用几何兜底）`);
+        bootActionsEl.classList.remove('hidden');
+      }
+    })();
+  });
+  btnBootSkip.addEventListener('click', () => dismissBootLoader());
+
+  void runStartupPreload();
 
   // Wire HUD, Title Hub, Gallery, and Lab controls
   document.getElementById('btn-hud-prev-char')!.addEventListener('click', () => stepPlayerCharacter(-1));
@@ -2440,10 +2658,14 @@ function bootstrap(): void {
   window.addEventListener('beforeunload', () => persistArcadeIfNeeded('退页'));
 
   const onResize = () => {
-    renderer.resize(window.innerWidth, window.innerHeight, window.devicePixelRatio);
-    floatText.resize(window.innerWidth, window.innerHeight, window.devicePixelRatio);
+    syncMobileAttr();
+    const w = window.visualViewport?.width ?? window.innerWidth;
+    const h = window.visualViewport?.height ?? window.innerHeight;
+    renderer.resize(w, h, window.devicePixelRatio);
+    floatText.resize(w, h, window.devicePixelRatio);
   };
   window.addEventListener('resize', onResize);
+  window.visualViewport?.addEventListener('resize', onResize);
   onResize();
 
   world.reset(devUnlockActive ? 'sandbox' : 'arcade');
@@ -2470,7 +2692,8 @@ function bootstrap(): void {
       let steps = 0;
       const maxCatchup = 4;
       while (accumulator >= FIXED_DT && steps < maxCatchup) {
-        const inp = input.sample();
+        const humanInput = input.sample();
+        const inp = autoPilotEnabled ? autoPilot.computeInput(world).input : humanInput;
         world.step(inp);
         accumulator -= FIXED_DT;
         steps++;

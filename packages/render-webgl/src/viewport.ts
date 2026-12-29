@@ -27,9 +27,9 @@ export function computeViewport(cssWidth: number, cssHeight: number, dpr = 1): V
   const h = Math.max(320, cssHeight);
   const isPortrait = h >= w * 1.05;
 
-  // On portrait leave compact top/bottom HUD clearance; on desktop leave tiny breathing margin
-  const padTop = isPortrait ? 52 : 12;
-  const padBottom = isPortrait ? 118 : 12;
+  // On portrait leave comfortable finger-friendly top/bottom HUD clearance; on desktop leave tiny breathing margin
+  const padTop = isPortrait ? 60 : 12;
+  const padBottom = isPortrait ? 72 : 12;
   const padSide = isPortrait ? 4 : 12;
 
   const availW = Math.max(200, w - padSide * 2);

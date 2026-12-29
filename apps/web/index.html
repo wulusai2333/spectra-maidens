@@ -28,6 +28,12 @@
       <!-- Ritual / Stage / Spell Declaration Ribbon -->
       <div id="spell-banner" class="spell-banner hidden"></div>
 
+      <!-- Autonomous Spectator Bot Live Badge (pointer-events: none) -->
+      <div id="autopilot-badge" class="autopilot-badge hidden">
+        <span class="ap-dot"></span>
+        <span>🤖 AI 观战代打 · <strong id="autopilot-tactic">对轴集火</strong></span>
+      </div>
+
       <!-- Touhou Spell Card Result Toast (GET SPELL CARD BONUS! / BONUS FAILED) -->
       <div id="touhou-spell-result" class="touhou-spell-result hidden"></div>
 
@@ -77,8 +83,9 @@
       <header id="portrait-top" class="portrait-top">
         <div class="pt-pill"><span id="pt-metric1-lbl">层</span> <strong id="pt-depth">1</strong><span id="pt-ms" class="muted">/50</span></div>
         <div class="pt-pill"><span id="pt-metric2-lbl">受击</span> <strong id="pt-kills">0/5</strong></div>
-        <div class="pt-pill">擦弹 <strong id="pt-graze">×1.00</strong></div>
+        <div class="pt-pill pt-graze-pill">擦弹 <strong id="pt-graze">×1.00</strong></div>
         <div class="pt-actions">
+          <button id="pt-autopilot-btn" class="mini-btn" title="一键开关 AI 观战代打（电子斗蛐蛐）">🤖</button>
           <button id="pt-hub-btn" class="mini-btn" title="返回主大厅">🏠</button>
           <button id="pt-stats-btn" class="mini-btn" title="档案与设置">⚙</button>
           <button id="pt-mute-btn" class="mini-btn" title="静音/开启音效">🔊</button>
@@ -206,6 +213,7 @@
 
           <div class="quick-row">
             <button id="btn-th-bomb" class="mini-btn pink">✦ 释放灵击 [X/Space]</button>
+            <button id="btn-th-autopilot" class="mini-btn gold" title="开启超级 AI 观战代打（电子斗蛐蛐！纯合法输入穿弹缝、擦弹、冲线收点与10帧决死）">🤖 AI 观战: 关</button>
             <button id="btn-th-stats" class="mini-btn cyan-outline">🏆 档案/符卡</button>
             <button id="btn-th-art" class="mini-btn">🎭 换角色</button>
             <button id="btn-th-settings" class="mini-btn">⚙ 设置</button>
@@ -277,6 +285,7 @@
 
           <div class="quick-row">
             <button id="btn-overdrive" class="mini-btn pink">秘仪超载 [Space]</button>
+            <button id="btn-inc-autopilot" class="mini-btn gold" title="开启超级 AI 观战代打（电子斗蛐蛐！自动微操躲弹、擦弹、冲线收点、自动超载与构筑）">🤖 AI 观战: 关</button>
             <button id="btn-auto-od" class="mini-btn active">自动秘仪: 开</button>
             <button id="btn-farm-depth" class="mini-btn inc-only" title="不退层！可自愿驻留当前层刷小怪攒GP">推进: 自动破层</button>
             <button id="btn-evolution" class="mini-btn gold">进化三选一 ◆0/3</button>
@@ -582,6 +591,27 @@
         </div>
       </div>
 
+      <!-- Startup Resource Preloader Gate (must finish loading before playing!) -->
+      <div id="boot-loader" class="boot-loader">
+        <div class="boot-card">
+          <div class="boot-badge">✦ SPECTRA MAIDENS · WEBGL2 引擎预热</div>
+          <h2>幻想棱镜 · 资源装载中</h2>
+          <p id="boot-status" class="boot-status">正在连接角色清单与 WebGL2 渲染管线…</p>
+          <div class="boot-bar-track">
+            <div id="boot-bar-fill" class="boot-bar-fill" style="width: 4%;"></div>
+          </div>
+          <div class="boot-meta">
+            <span id="boot-count">0 / 57</span>
+            <strong id="boot-pct">0%</strong>
+          </div>
+          <p id="boot-wechat-tip" class="boot-tip hidden">提示：微信/QQ 内置浏览器如遇卡顿或无声，建议点击右上角使用系统浏览器打开</p>
+          <div id="boot-actions" class="boot-actions hidden">
+            <button id="btn-boot-retry" class="mini-btn accent">🔄 重试未完成资源</button>
+            <button id="btn-boot-skip" class="mini-btn gold">⚡ 先以已加载资源进入</button>
+          </div>
+        </div>
+      </div>
+
       <!-- Unified Three-Pillar Title Hub Overlay -->
       <div id="start-overlay" class="start-overlay">
         <div class="start-card start-hub-card">
@@ -608,6 +638,7 @@
             <div class="start-roster-actions">
               <button id="btn-start-gallery" class="mini-btn pink">🎭 战斗图鉴</button>
               <button id="btn-start-archive" class="mini-btn cyan-outline">🏆 档案</button>
+              <button id="btn-hub-autopilot" class="mini-btn gold" title="开启超级 AI 观战代打（电子斗蛐蛐！进入任意模式后全自动微操战斗，人类只需围观）">🤖 斗蛐蛐: 关</button>
             </div>
           </div>
 

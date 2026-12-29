@@ -30,8 +30,8 @@ python tools/rebuild-roster.py       # 一键全量重建 54 静图 + 54 动态�
 - `pnpm check:boundaries`：**0 violations**
 - `pnpm check:assets`：**18 characters, 54 sprites, 18 default + 54 tier portraits, 54 animated sheets, 0 errors**
 - `pnpm typecheck`：**0 errors**
-- `pnpm test`：**13 test files / 65 tests passed**（含 18 自机 ±15% 公平 DPS 门禁、1–200 层双 Bot 与视觉密度压测、对话暂停、实验室全员精灵校验、Extra BGM 单测）
-- `pnpm build`：**PASS**（45 modules，生产 JS 约 `146.95 kB` gzip）
+- `pnpm test`：**14 test files / 70 tests passed**（含超级 AI 观战代打、18 自机 ±15% 公平 DPS 门禁、1–200 层双 Bot 与视觉密度压测、对话暂停、实验室全员精灵校验、Extra BGM 单测）
+- `pnpm build`：**PASS**（46 modules，生产 JS 约 `150.36 kB` gzip；`pnpm pack:offline` 可一键打出 `7.40 MB` 绿色离线压缩包）
 - **GitHub Actions**：`CI`（37s）与 `Deploy GitHub Pages`（31s）均全绿，线上首页及运行时资产返回 `HTTP 200 OK`
 - **仓库体积与合规**：`assets-src/`（~380 MB 原始 2K 源图、历史废案、参考网图）与 `__pycache__/` 已写入 `.gitignore` 仅留存本地；入库全仓 Git 对象总计仅 **9.74 MiB**，最大图片 `133.8 KB`；已配齐 20 个 GitHub Topics 与 README 实机封面图；[LICENSE-ASSETS.md](./LICENSE-ASSETS.md) 已声明全部美术资产统一采用 **`CC BY-NC-SA 4.0` 非商用协议**并致谢 **ZipZipPipe** 原型设计。
 

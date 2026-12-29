@@ -12,4 +12,5 @@ export * from './touhou-mode';
 export * from './snapshot-publisher';
 export * from './touhou-director';
 export * from './combat-collision';
+export * from './autopilot';
 export * from './world';
