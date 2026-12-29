@@ -72,13 +72,15 @@ describe('Pixel Roster manifest, appearance mapping, and Boss rotation', () => {
     expect(bossMetrics.afterimageHex).toBe(deepseek.afterimageHex);
     expect(bossMetrics.magicCircleRimHex).toBe(deepseek.magicCircleRimHex);
 
-    // All 18 characters × 3 tiers resolve to their 4x2 animated sprite sheets on disk
+    // All 18 characters × 3 tiers resolve to their 4x2 torso-anchored padded animated sheets on disk
+    expect(roster.sheetCellPx).toBe(96);
     for (const ch of roster.characters) {
       for (const tier of PIXEL_ROSTER_TIERS) {
         const runtime = resolveCharacterRuntimeSprite(ch, tier);
         expect(runtime.animated).toBe(true);
         expect(runtime.sheetCols).toBe(4);
         expect(runtime.sheetRows).toBe(2);
+        expect(runtime.sheetPadScale).toBeCloseTo(96 / 80, 4);
         expect(fs.existsSync(path.join(PUBLIC_ROOT, runtime.url.slice(1)))).toBe(true);
       }
     }
@@ -89,6 +91,7 @@ describe('Pixel Roster manifest, appearance mapping, and Boss rotation', () => {
     expect(fallbackRuntime.animated).toBe(false);
     expect(fallbackRuntime.sheetCols).toBe(1);
     expect(fallbackRuntime.sheetRows).toBe(1);
+    expect(fallbackRuntime.sheetPadScale).toBe(1.0);
   });
 
   it('rotates milestone Boss characters deterministically across 50/100/150/200/250+ and honors pins', () => {

@@ -1,6 +1,7 @@
 {
   "schemaVersion": 3,
   "spriteSizePx": 80,
+  "sheetCellPx": 96,
   "tiers": {
     "q": {
       "label": "Q版（二头身）",
@@ -53,7 +54,8 @@
       "sheetGrid": [
         4,
         2
-      ]
+      ],
+      "sheetCellPx": 96
     },
     {
       "id": "gpt",
@@ -90,7 +92,8 @@
       "sheetGrid": [
         4,
         2
-      ]
+      ],
+      "sheetCellPx": 96
     },
     {
       "id": "claude",
@@ -127,7 +130,8 @@
       "sheetGrid": [
         4,
         2
-      ]
+      ],
+      "sheetCellPx": 96
     },
     {
       "id": "gemini",
@@ -164,7 +168,8 @@
       "sheetGrid": [
         4,
         2
-      ]
+      ],
+      "sheetCellPx": 96
     },
     {
       "id": "qwen",
@@ -201,7 +206,8 @@
       "sheetGrid": [
         4,
         2
-      ]
+      ],
+      "sheetCellPx": 96
     },
     {
       "id": "kimi",
@@ -238,7 +244,8 @@
       "sheetGrid": [
         4,
         2
-      ]
+      ],
+      "sheetCellPx": 96
     },
     {
       "id": "doubao",
@@ -275,7 +282,8 @@
       "sheetGrid": [
         4,
         2
-      ]
+      ],
+      "sheetCellPx": 96
     },
     {
       "id": "grok",
@@ -312,7 +320,8 @@
       "sheetGrid": [
         4,
         2
-      ]
+      ],
+      "sheetCellPx": 96
     },
     {
       "id": "glm",
@@ -349,7 +358,8 @@
       "sheetGrid": [
         4,
         2
-      ]
+      ],
+      "sheetCellPx": 96
     },
     {
       "id": "minimax",
@@ -386,7 +396,8 @@
       "sheetGrid": [
         4,
         2
-      ]
+      ],
+      "sheetCellPx": 96
     },
     {
       "id": "mimo",
@@ -423,7 +434,8 @@
       "sheetGrid": [
         4,
         2
-      ]
+      ],
+      "sheetCellPx": 96
     },
     {
       "id": "seed",
@@ -460,7 +472,8 @@
       "sheetGrid": [
         4,
         2
-      ]
+      ],
+      "sheetCellPx": 96
     },
     {
       "id": "mistral",
@@ -497,7 +510,8 @@
       "sheetGrid": [
         4,
         2
-      ]
+      ],
+      "sheetCellPx": 96
     },
     {
       "id": "llama",
@@ -534,7 +548,8 @@
       "sheetGrid": [
         4,
         2
-      ]
+      ],
+      "sheetCellPx": 96
     },
     {
       "id": "hunyuan",
@@ -571,7 +586,8 @@
       "sheetGrid": [
         4,
         2
-      ]
+      ],
+      "sheetCellPx": 96
     },
     {
       "id": "longcat",
@@ -608,7 +624,8 @@
       "sheetGrid": [
         4,
         2
-      ]
+      ],
+      "sheetCellPx": 96
     },
     {
       "id": "stepfun",
@@ -645,7 +662,8 @@
       "sheetGrid": [
         4,
         2
-      ]
+      ],
+      "sheetCellPx": 96
     },
     {
       "id": "ernie",
@@ -682,7 +700,8 @@
       "sheetGrid": [
         4,
         2
-      ]
+      ],
+      "sheetCellPx": 96
     }
   ]
 }

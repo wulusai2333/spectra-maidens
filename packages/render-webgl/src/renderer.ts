@@ -1208,7 +1208,17 @@ export class WebGLDanmakuRenderer {
     st.animTime += clampedDt;
     st.lastSeenSec = timeSec;
 
-    const targetDir: -1 | 0 | 1 = tilt < -0.025 ? -1 : tilt > 0.025 ? 1 : 0;
+    // Hysteresis prevents rapid idle <-> banking chatter during gentle/diagonal micro-dodges
+    const enterThresh = 0.032;
+    const exitThresh = 0.016;
+    let targetDir: -1 | 0 | 1;
+    if (st.bankDir < 0) {
+      targetDir = tilt > enterThresh ? 1 : tilt < -exitThresh ? -1 : 0;
+    } else if (st.bankDir > 0) {
+      targetDir = tilt < -enterThresh ? -1 : tilt > exitThresh ? 1 : 0;
+    } else {
+      targetDir = tilt < -enterThresh ? -1 : tilt > enterThresh ? 1 : 0;
+    }
     if (targetDir !== 0) {
       if (st.bankDir === 0 || st.bankDir === targetDir) {
         st.bankDir = targetDir;
@@ -1459,7 +1469,8 @@ export class WebGLDanmakuRenderer {
       const bobY = Math.sin(snap.timeSec * hoverFreq + i * 1.7) * hoverAmp;
       const swayRot = Math.sin(snap.timeSec * swayFreq + i) * swayAmp;
       const breath = Math.cos(snap.timeSec * breathFreq + i * 1.3) * breathAmp;
-      const baseHalfH = baseHalf * rankScale;
+      const sheetPadScale = effMetrics?.sheetPadScale ?? 1.0;
+      const baseHalfH = baseHalf * rankScale * sheetPadScale;
       const baseSize = baseHalfH * 2.0;
       const visX = x + (effMetrics?.visualOffsetX ?? 0) * baseSize;
       const visY = y + (effMetrics?.visualOffsetY ?? 0) * baseSize + bobY;
@@ -1594,9 +1605,9 @@ export class WebGLDanmakuRenderer {
     const av = snap.avatar;
     const rig = this.rigDefs.get(av.spriteId);
     const effMetrics = this.getEffectiveBaseMetrics(av.spriteId);
-    // Slight fade while Shift Focus is held so the waist hitbox core reads instantaneously!
+    // Subtle fade while Shift Focus is held (0.95) so the sprite stays crisp while signaling focus mode
     const alpha = av.focusActive
-      ? (effMetrics?.focusAlpha ?? 0.88)
+      ? (effMetrics?.focusAlpha ?? 0.95)
       : (effMetrics?.normalAlpha ?? 0.99);
     const hitFlash = av.invulnFrac > 0 ? 0.45 * (0.5 + 0.5 * Math.sin(snap.timeSec * 36.0)) : 0.0;
 
@@ -1635,21 +1646,24 @@ export class WebGLDanmakuRenderer {
       ? this.resolveAvatarSheetUv('avatar', sheetCols, sheetRows, sheetFps, av.tilt, snap.timeSec, rigDt)
       : [0.0, 0.0, 1.0, 1.0];
 
-    // When an authentic 8-frame Touhou sprite sheet is active, dial down synthetic tilt/squash so frame art shines cleanly!
-    const focusSteady = av.focusActive ? 0.15 : 1.0;
-    const hoverAmp = (effMetrics?.hoverBobAmp ?? 2.6) * (isAnimSheet ? 0.45 : 1.0) * focusSteady;
+    // When an authentic 8-frame Touhou torso-anchored sheet is active:
+    // - Disable synthetic hover bob, squash/breath scaling, and quad rotation so NEAREST pixels
+    //   stay razor-crisp and 100% jitter-free relative to the pinpoint hitbox dot!
+    const focusSteady = av.focusActive ? 0.0 : 1.0;
+    const hoverAmp = isAnimSheet ? 0.0 : (effMetrics?.hoverBobAmp ?? 2.6) * focusSteady;
     const hoverFreq = effMetrics?.hoverFreqRad ?? 4.2;
-    const tiltGain = (effMetrics?.tiltGain ?? 0.85) * (isAnimSheet ? 0.22 : 1.0);
-    const breathAmp = (effMetrics?.breathScaleAmp ?? 0.025) * (isAnimSheet ? 0.30 : 1.0);
+    const tiltGain = isAnimSheet ? 0.0 : (effMetrics?.tiltGain ?? 0.85);
+    const breathAmp = isAnimSheet ? 0.0 : (effMetrics?.breathScaleAmp ?? 0.025) * focusSteady;
     const breathFreq = effMetrics?.breathFreqRad ?? 4.6;
-    const bobY = Math.sin(snap.timeSec * hoverFreq) * hoverAmp;
-    const breath = Math.sin(snap.timeSec * breathFreq) * breathAmp;
-    const baseHalfH = effMetrics?.halfH ?? 52;
+    const bobY = hoverAmp > 0 ? Math.sin(snap.timeSec * hoverFreq) * hoverAmp : 0.0;
+    const breath = breathAmp > 0 ? Math.sin(snap.timeSec * breathFreq) * breathAmp : 0.0;
+    const sheetPadScale = isAnimSheet ? (effMetrics?.sheetPadScale ?? 1.0) : 1.0;
+    const baseHalfH = (effMetrics?.halfH ?? 52) * sheetPadScale;
     const baseSize = baseHalfH * 2.0;
-    // Pixel roster sprites & animated sheets are pre-centered inside their 80x80 cells,
-    // so (av.x, av.y) is the exact concentric center of body, magic circle, graze ring, and hitbox dot!
+    // Padded 96x96 torso-anchored sheets bake the chest/waist core directly onto cell center (0.5, 0.5),
+    // so (av.x, av.y) is the exact concentric center of torso, magic circle, graze ring, and hitbox dot!
     const visOffX = isAnimSheet ? 0.0 : (effMetrics?.visualOffsetX ?? 0.0);
-    const visOffY = effMetrics?.visualOffsetY ?? 0.0;
+    const visOffY = isAnimSheet ? 0.0 : (effMetrics?.visualOffsetY ?? 0.0);
     const visX = av.x + visOffX * baseSize;
     const visY = av.y + visOffY * baseSize + bobY;
     const halfH = baseHalfH * (1.0 - breath);
@@ -1734,16 +1748,13 @@ export class WebGLDanmakuRenderer {
     const avMetrics = this.getEffectiveBaseMetrics(av.spriteId);
     const avHalfH = avMetrics?.halfH ?? 52;
     const avSheetAnim = (avMetrics?.sheetCols ?? 1) > 1 || (avMetrics?.sheetRows ?? 1) > 1;
-    const avHoverAmp = (avMetrics?.hoverBobAmp ?? 2.6) * (avSheetAnim ? 0.45 : 1.0) * (av.focusActive ? 0.0 : 1.0);
-    const avHoverY = useAvatarSprite
-      ? Math.sin(snap.timeSec * (avMetrics?.hoverFreqRad ?? 4.2)) * avHoverAmp
-      : 0;
-    // Keep outer magic circle strictly concentric with sprite center & Shift hitbox core (av.x, av.y)!
+    // Keep outer magic circle & shield ring strictly concentric with Shift hitbox core (av.x, av.y)
+    // with zero hover wobble so all concentric circles align seamlessly even when alwaysShowHitbox is on!
     const avVisCenterX = useAvatarSprite && !avSheetAnim
       ? av.x + (avMetrics?.visualOffsetX ?? 0.0) * (avHalfH * 2.0)
       : av.x;
-    const avVisCenterY = useAvatarSprite
-      ? av.y + (avMetrics?.visualOffsetY ?? 0.0) * (avHalfH * 2.0) + avHoverY
+    const avVisCenterY = useAvatarSprite && !avSheetAnim
+      ? av.y + (avMetrics?.visualOffsetY ?? 0.0) * (avHalfH * 2.0)
       : av.y;
 
     // Outer Shield / Invuln aura ring (frames whole chibi body symmetrically around visual center!)
@@ -1784,11 +1795,15 @@ export class WebGLDanmakuRenderer {
       const [nx, ny] = toWorld(7, 0);
       push(nx, ny, 9.5, 5.2, av.angle, SHAPE_DIAMOND, 0xffffff, 0xfef08a, 0.98, 1.35);
     } else {
-      // Luxurious 和风绮丽 Multi-Layer Arcane Magic Circle symmetrically framing the whole pixel sprite!
+      // Classic Touhou concentric arcane magic circle anchored to chest hitbox (av.x, av.y):
+      // gentler ambient halo during high-speed flight, crisp luminous focus frame when holding Shift!
       const circleR = avMetrics?.magicCircleRadius ?? 74;
       const cCore = avMetrics?.magicCircleCoreHex ?? 0xe0f7ff;
       const cRim = avMetrics?.magicCircleRimHex ?? 0x4ec0ff;
-      push(avVisCenterX, avVisCenterY, circleR, circleR, snap.timeSec * 0.42, SHAPE_SIGIL, cCore, cRim, av.overdriveActive ? 0.56 : 0.40, 1.05, 6);
+      const circleAlpha = av.overdriveActive
+        ? (av.focusActive ? 0.56 : 0.48)
+        : (av.focusActive ? 0.42 : 0.28);
+      push(avVisCenterX, avVisCenterY, circleR, circleR, snap.timeSec * 0.42, SHAPE_SIGIL, cCore, cRim, circleAlpha, 1.05, 6);
     }
 
     // 4. Twin Floating Wing-Tip Prism Option Pods (tuck inward when holding Shift Focus!)
@@ -1801,10 +1816,12 @@ export class WebGLDanmakuRenderer {
       push(px, py, 9.5, 7.5, av.angle + snap.timeSec * side * 1.8, SHAPE_DIAMOND, 0xffffff, side < 0 ? 0xfef08a : 0x38f2ff, 0.95, 1.35);
     }
 
-    // 5. PRECISION SHIFT FOCUS MODE: Crisp Rotating Graze Ring + Pinpoint Touhou Hitbox Core (ALWAYS on L8 above hostile bullets!)
+    // 5. PRECISION SHIFT FOCUS MODE:
+    // - Inner counter-rotating graze magic circle renders on `playerLayer` (BEHIND the character sprite so it NEVER covers her face/head!)
+    // - ONLY the pinpoint Touhou hitbox core renders on `playerOverlayLayer` (L8, topmost above character & hostile bullets!)
     if (av.focusActive || this.alwaysShowHitbox) {
       const focusAlpha = av.focusActive ? 0.98 : 0.68;
-      pushOverlay(av.x, av.y, av.senseRadius, av.senseRadius, snap.timeSec * 1.4, SHAPE_SIGIL, 0xe0f2fe, 0x38bdf8, focusAlpha * 0.44, 0.9, 6);
+      push(av.x, av.y, av.senseRadius, av.senseRadius, -snap.timeSec * 1.4, SHAPE_SIGIL, 0xe0f2fe, 0x38bdf8, focusAlpha * 0.44, 0.9, 6);
       pushOverlay(av.x, av.y, av.hitboxRadius * 2.2, av.hitboxRadius * 2.2, 0, SHAPE_ORB, 0xffffff, 0xff2e63, focusAlpha, 1.6, 1);
     }
 

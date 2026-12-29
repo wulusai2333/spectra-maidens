@@ -47,6 +47,8 @@ export interface RigBaseMetrics {
   readonly sheetCols?: number;
   readonly sheetRows?: number;
   readonly sheetFps?: number;
+  /** Ratio of padded sheet cell size to reference 80px sprite size (e.g. 96/80 = 1.2) so visual height stays constant. */
+  readonly sheetPadScale?: number;
 }
 
 export interface RigIdleMotion {

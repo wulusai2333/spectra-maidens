@@ -134,6 +134,21 @@ CHARACTERS = [
 # are clean transparent frame-0 PNGs extracted from sheets_transparent_2k/)
 SPECIAL_FLAGS: dict[tuple[str, str], list[str]] = {}
 
+# Animated sprite sheet geometry: 96x96 padded cells preserving crisp 74px sprite density
+# so torso-core anchoring has ~11px breathing room on every side without edge clamping!
+SHEET_CELL_PX = 96
+SHEET_CONTENT_PX = 74
+
+# Optional per-(tier, id) manual fine-tuning (dx, dy) in cell pixels applied on top of torso-core anchor
+# Positive dy shifts sprite DOWN (hitbox moves UP); negative dy shifts sprite UP (hitbox moves DOWN).
+SHEET_ANCHOR_TWEAKS: dict[tuple[str, str], tuple[float, float]] = {
+    ("chibi", "qwen"): (0.0, -4.0),
+    ("q", "claude"): (0.0, -2.0),
+    ("q", "gemini"): (0.0, -2.0),
+    ("q", "seed"): (0.0, -2.0),
+    ("adult", "mimo"): (0.0, 2.0),
+}
+
 
 def find_source(tier: str, cid: str) -> Path | None:
     folder = SRC_ROOT / tier
@@ -192,25 +207,50 @@ def rebuild_showcase_previews() -> None:
                 canvas.paste(im, (x0 + 174, y0 + 180), im)
         canvas.save(PREVIEW_ROOT / static_name, format="PNG", optimize=True)
 
-        # 2) Animated sheet showcase (3 cols x 6 rows showing Idle frame 0 + Bank-left frame 6 at 2x)
+        # 2) Animated sheet showcase (3 cols x 6 rows showing Idle frame 0 + Bank-left frame 6)
         scols, srows = 3, 6
-        scw, sch = 320, 176
+        scw, sch = 360, 196
         scanvas = Image.new("RGBA", (scols * scw, srows * sch), (12, 17, 34, 255))
         sdraw = ImageDraw.Draw(scanvas)
+        qa_canvas = Image.new("RGBA", (scols * scw, srows * sch), (10, 14, 28, 255))
+        qdraw = ImageDraw.Draw(qa_canvas)
+        tile_sz = 160
         for idx, ch in enumerate(CHARACTERS):
             cid = ch["id"]
             r, c = divmod(idx, scols)
             x0, y0 = c * scw, r * sch
             sdraw.text((x0 + 8, y0 + 4), f"{cid} ({tier})", fill=(176, 204, 240, 255))
+            qdraw.rectangle((x0, y0, x0 + scw - 1, y0 + sch - 1), outline=(28, 40, 68, 255), width=1)
+            qdraw.text((x0 + 8, y0 + 4), f"{cid} ({tier})  [idle | bank-L]", fill=(176, 204, 240, 255))
             sh = SHEET_OUT_ROOT / tier / f"{cid}_{tier}_sheet.png"
             if sh.exists():
                 sim = Image.open(sh).convert("RGBA")
-                f0 = sim.crop((0, 0, 80, 80)).resize((152, 152), Image.Resampling.NEAREST)
-                f6 = sim.crop((160, 80, 240, 160)).resize((152, 152), Image.Resampling.NEAREST)
-                scanvas.alpha_composite(f0, (x0 + 4, y0 + 20))
-                scanvas.alpha_composite(f6, (x0 + 162, y0 + 20))
+                cw = sim.width // 4
+                ch_px = sim.height // 2
+                f0 = sim.crop((0, 0, cw, ch_px)).resize((tile_sz, tile_sz), Image.Resampling.NEAREST)
+                f6 = sim.crop((2 * cw, ch_px, 3 * cw, 2 * ch_px)).resize((tile_sz, tile_sz), Image.Resampling.NEAREST)
+                scanvas.alpha_composite(f0, (x0 + 12, y0 + 26))
+                scanvas.alpha_composite(f6, (x0 + 186, y0 + 26))
+
+                # QA overlay: concentric magic circle (exact scale) + sprite + red hitbox orb
+                rim_hex = ch["rim"]
+                rim_col = ((rim_hex >> 16) & 0xff, (rim_hex >> 8) & 0xff, rim_hex & 0xff, 120)
+                mc_r = int(round(tile_sz * (76.0 / (104.0 * (cw / 80.0)))))
+                hb_r = max(3, int(round(tile_sz * (7.04 / (104.0 * (cw / 80.0))))))
+                core_r = max(2, int(round(hb_r * 0.52)))
+                for dx_tile, fr_im in ((12, f0), (186, f6)):
+                    cx = x0 + dx_tile + tile_sz // 2
+                    cy = y0 + 26 + tile_sz // 2
+                    qdraw.ellipse((cx - mc_r, cy - mc_r, cx + mc_r, cy + mc_r), outline=rim_col, width=2)
+                    qdraw.line((cx - 10, cy, cx + 10, cy), fill=(120, 210, 255, 80), width=1)
+                    qdraw.line((cx, cy - 10, cx, cy + 10), fill=(120, 210, 255, 80), width=1)
+                    qa_canvas.alpha_composite(fr_im, (x0 + dx_tile, y0 + 26))
+                    qdraw.ellipse((cx - hb_r, cy - hb_r, cx + hb_r, cy + hb_r), fill=(255, 46, 99, 235), outline=(255, 190, 210, 255), width=1)
+                    qdraw.ellipse((cx - core_r, cy - core_r, cx + core_r, cy + core_r), fill=(255, 255, 255, 255))
         scanvas.save(PREVIEW_ROOT / sheet_name, format="PNG", optimize=True)
-    print(f"[prev ] Regenerated 6 showcase previews in {PREVIEW_ROOT.relative_to(ROOT)}")
+        qa_name = sheet_name.replace("sheets_", "hitbox_qa_")
+        qa_canvas.save(PREVIEW_ROOT / qa_name, format="PNG", optimize=True)
+    print(f"[prev ] Regenerated showcase & hitbox QA previews in {PREVIEW_ROOT.relative_to(ROOT)}")
 
 
 def main() -> None:
@@ -256,10 +296,19 @@ def main() -> None:
                 sheet_src = find_sheet_source(tier, cid)
                 sheet_out = SHEET_OUT_ROOT / tier / f"{cid}_{tier}_sheet.png"
                 if sheet_src is not None:
+                    dx, dy = SHEET_ANCHOR_TWEAKS.get((tier, cid), (0.0, 0.0))
                     cmd = [
                         sys.executable, str(SHEET_TOOL), str(sheet_src), str(sheet_out),
-                        "--preset", cid, "--size", "80", "--colors", "24",
+                        "--preset", cid,
+                        "--tier", tier,
+                        "--size", str(SHEET_CELL_PX),
+                        "--content-size", str(SHEET_CONTENT_PX),
+                        "--colors", "24",
                     ] + SHEET_FLAGS_BY_ID.get(cid, [])
+                    if dx != 0.0:
+                        cmd += ["--anchor-dx", str(dx)]
+                    if dy != 0.0:
+                        cmd += ["--anchor-dy", str(dy)]
                     sheet_jobs.append((tier, cid, cmd))
         if sheet_jobs:
             workers = min(8, max(1, os.cpu_count() or 4))
@@ -347,11 +396,13 @@ def main() -> None:
         if sheets:
             entry_obj["sheets"] = sheets
             entry_obj["sheetGrid"] = [4, 2]
+            entry_obj["sheetCellPx"] = SHEET_CELL_PX
         manifest_chars.append(entry_obj)
 
     manifest = {
         "schemaVersion": 3,
         "spriteSizePx": 80,
+        "sheetCellPx": SHEET_CELL_PX,
         "tiers": {
             "q":     {"label": "Q版（二头身）", "count": counts["q"]},
             "chibi": {"label": "少女版", "count": counts["chibi"]},
@@ -370,7 +421,7 @@ def main() -> None:
     if gpt_q.exists() and (args.only_id in (None, "gpt")) and (args.tier in (None, "q")):
         shutil.copyfile(gpt_q, DEFAULT_BOSS_FALLBACK)
 
-    if args.tier is None and args.only_id is None:
+    if (args.tier is None or args.tier == "sheets") and args.only_id is None:
         rebuild_showcase_previews()
 
     MANIFEST_PATH.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")

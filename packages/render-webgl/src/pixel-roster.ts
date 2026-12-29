@@ -19,6 +19,7 @@ export interface PixelRosterCharacter {
   readonly variants: Readonly<Partial<Record<PixelRosterTier, string>>>;
   readonly sheets?: Readonly<Partial<Record<PixelRosterTier, string>>>;
   readonly sheetGrid?: readonly [number, number];
+  readonly sheetCellPx?: number;
   readonly sizePx: number;
   readonly pixelArt: boolean;
   readonly visualOffsetX: number;
@@ -35,6 +36,7 @@ export interface PixelRosterCharacter {
 export interface PixelRosterManifest {
   readonly schemaVersion: 3;
   readonly spriteSizePx: number;
+  readonly sheetCellPx?: number;
   readonly tiers: Readonly<Record<PixelRosterTier, PixelRosterTierInfo>>;
   readonly portraitCount: number;
   readonly characters: readonly PixelRosterCharacter[];
@@ -84,6 +86,9 @@ export function parsePixelRosterManifest(raw: unknown): PixelRosterManifest | nu
   }
 
   const spriteSizePx = Math.max(16, Math.round(finiteNum(raw.spriteSizePx, 80)));
+  const manifestSheetCellPx = typeof raw.sheetCellPx === 'number' && Number.isFinite(raw.sheetCellPx)
+    ? Math.max(16, Math.round(raw.sheetCellPx))
+    : undefined;
   const rawTiers = isRecord(raw.tiers) ? raw.tiers : {};
   const defaultTierLabels: Record<PixelRosterTier, string> = {
     q: 'Q版（二头身）',
@@ -158,6 +163,10 @@ export function parsePixelRosterManifest(raw: unknown): PixelRosterManifest | nu
       : (variants[defaultTier] ?? variants.q ?? variants.chibi ?? variants.adult ?? '');
     if (!sprite) continue;
 
+    const entrySheetCellPx = typeof entry.sheetCellPx === 'number' && Number.isFinite(entry.sheetCellPx)
+      ? Math.max(16, Math.round(entry.sheetCellPx))
+      : manifestSheetCellPx;
+
     characters.push({
       id: entry.id,
       name: typeof entry.name === 'string' && entry.name.length > 0 ? entry.name : entry.id,
@@ -168,6 +177,7 @@ export function parsePixelRosterManifest(raw: unknown): PixelRosterManifest | nu
       variants,
       sheets,
       sheetGrid,
+      sheetCellPx: entrySheetCellPx,
       sizePx: Math.max(16, Math.round(finiteNum(entry.sizePx, spriteSizePx))),
       pixelArt: entry.pixelArt !== false,
       visualOffsetX: finiteNum(entry.visualOffsetX, 0),
@@ -192,6 +202,7 @@ export function parsePixelRosterManifest(raw: unknown): PixelRosterManifest | nu
   return {
     schemaVersion: 3,
     spriteSizePx,
+    sheetCellPx: manifestSheetCellPx,
     tiers,
     portraitCount,
     characters,
@@ -234,6 +245,7 @@ export interface ResolvedRuntimeSprite {
   readonly url: string;
   readonly sheetCols: number;
   readonly sheetRows: number;
+  readonly sheetPadScale: number;
   readonly animated: boolean;
 }
 
@@ -247,10 +259,13 @@ export function resolveCharacterRuntimeSprite(
 ): ResolvedRuntimeSprite {
   const sheetUrl = character.sheets?.[tier];
   if (sheetUrl && sheetUrl.length > 0) {
+    const cellPx = character.sheetCellPx ?? character.sizePx;
+    const sheetPadScale = character.sizePx > 0 ? cellPx / character.sizePx : 1.0;
     return {
       url: sheetUrl,
       sheetCols: character.sheetGrid?.[0] ?? 4,
       sheetRows: character.sheetGrid?.[1] ?? 2,
+      sheetPadScale,
       animated: true,
     };
   }
@@ -258,6 +273,7 @@ export function resolveCharacterRuntimeSprite(
     url: resolveCharacterSpriteUrl(character, tier),
     sheetCols: 1,
     sheetRows: 1,
+    sheetPadScale: 1.0,
     animated: false,
   };
 }
@@ -270,6 +286,7 @@ export function characterToBaseMetrics(
   const resolved = tier ? resolveCharacterRuntimeSprite(character, tier) : null;
   const sheetCols = resolved?.sheetCols ?? 1;
   const sheetRows = resolved?.sheetRows ?? 1;
+  const sheetPadScale = resolved?.sheetPadScale ?? 1.0;
   if (role === 'major') {
     return {
       pixelArt: character.pixelArt,
@@ -285,10 +302,12 @@ export function characterToBaseMetrics(
       sheetCols,
       sheetRows,
       sheetFps: 8,
+      sheetPadScale,
     };
   }
   return {
     pixelArt: character.pixelArt,
+    focusAlpha: 0.95,
     visualOffsetX: character.visualOffsetX,
     visualOffsetY: character.visualOffsetY,
     breathScaleAmp: character.breathScaleAmp,
@@ -301,6 +320,7 @@ export function characterToBaseMetrics(
     sheetCols,
     sheetRows,
     sheetFps: 8,
+    sheetPadScale,
   };
 }
 
