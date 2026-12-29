@@ -1,7 +1,7 @@
 # 幻想棱镜 · Spectra Maidens（`prism-danmaku`）
 
 > 宣传别名：**《AI 娘弹幕大乱斗》 / LLM Danmaku!**
-> 在线游玩：<https://wulusai2333.github.io/spectra-maidens/>
+> 在线游玩：<https://danmaku.wulusai.net/>
 
 ![幻想棱镜 · Spectra Maidens 实机弹幕截图（Gemini 紫发猫耳 迎战 200 层隐藏终主糖包）](./docs/screenshots/gameplay-showcase.webp)
 
@@ -63,10 +63,10 @@ pnpm build               # 生产构建（输出至 apps/web/dist）
 │   ├── content/             # 声明式内容注册表（18 自机档案、12 武器、26 分支、8 共鸣、敌人与弹幕配方）
 │   ├── render-webgl/        # WebGL2 9 层 SDF/光束/54 精灵池渲染器与追踪曲线拖尾缓冲
 │   └── audio/               # 纯 WebAudio 街机音效与动态步进音序器 BGM（含 Extra 7 变奏）
-├── docs/                    # 架构与玩法设计文档（00 ~ 09）
+├── docs/                    # 事实架构、玩法规格、需求变更履历、宣传指南及 archive/ 历史归档
 ├── tools/                   # 边界检查、资产校验与像素精灵自动化产线脚本（原始 2K 源图保存在本地 assets-src/，不入库）
-├── DESIGN.md                # 总设计入口
-└── HANDOVER.md              # 最新版本交接与排坑手册
+├── DESIGN.md                # 文档总入口与事实速览
+└── HANDOVER.md              # 最新版本交接与工程守则
 ```
 
 ---

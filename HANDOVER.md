@@ -4,9 +4,9 @@
 > **宣传别名**：《AI 娘弹幕大乱斗》 / LLM Danmaku!
 > **工作目录**：`F:\Game\Gemini`
 > **GitHub 仓库**：<https://github.com/wulusai2333/spectra-maidens>
-> **线上部署地址**：<https://wulusai2333.github.io/spectra-maidens/>（独立项目 Pages，不占用 `wulusai.net`）
+> **线上部署地址**：<https://danmaku.wulusai.net/>（GitHub Pages 自定义域名，已配置 `apps/web/public/CNAME`）
 > **交接时间**：2026-12-30（**v1.0 全面收官、GitHub 开源上线、CI 与 Pages 双绿灯**）
-> **下一阶段任务**：**制作并发布宣传视频《AI 娘弹幕大乱斗》 / LLM Danmaku!**（完整分镜与录屏手册见 [docs/10-promo-video-plan.md](./docs/10-promo-video-plan.md)）。
+> **下一阶段任务**：**制作并发布宣传视频《AI 娘弹幕大乱斗》 / LLM Danmaku!**（完整分镜与录屏手册见 [docs/promo-video-plan.md](./docs/promo-video-plan.md)）。
 
 ---
 
@@ -76,7 +76,7 @@ python tools/rebuild-roster.py       # 一键全量重建 54 静图 + 54 动态�
 
 | 模块 | 关键文件路径 | 职责 |
 | :--- | :--- | :--- |
-| **总入口与宣传策划** | `README.md`、`DESIGN.md`、`docs/08`、`docs/09`、`docs/10-promo-video-plan.md` | 仓库主页、架构总纲、Phase 4 规格与 **宣传视频分镜/录屏指南** |
+| **总入口与事实文档** | `README.md`、`DESIGN.md`、`docs/architecture.md`、`docs/gameplay-spec.md`、`docs/requirements-history.md`、`docs/promo-video-plan.md` | 仓库主页、事实技术与玩法规格、需求变更履历与 **宣传视频分镜/录屏指南**（旧版草案均已归档至 `docs/archive/`） |
 | **版权与开源声明** | `LICENSE`、`LICENSE-ASSETS.md` | 代码 `AGPL-3.0-only` + 全部美术资产非商用 `CC BY-NC-SA 4.0`（致谢 ZipZipPipe） |
 | **CI/CD 流水线** | `.github/workflows/ci.yml`、`deploy-pages.yml` | 推送 `main` 自动跑五道门禁 + 自动发布 GitHub Pages |
 | **只读契约** | `packages/core/src/presentation.ts` | `RenderSnapshot`（严禁出现领域词） |
@@ -90,7 +90,7 @@ python tools/rebuild-roster.py       # 一键全量重建 54 静图 + 54 动态�
 
 ## 四、下一阶段交接清单：宣传视频《AI 娘弹幕大乱斗》/ LLM Danmaku!
 
-直接按 [docs/10-promo-video-plan.md](./docs/10-promo-video-plan.md) 推进即可，推荐顺序：
+直接按 [docs/promo-video-plan.md](./docs/promo-video-plan.md) 推进即可，推荐顺序：
 1. **启动本地 DEV 录屏环境**：运行 `pnpm dev` 打开本地地址，使用 `1920×1080` 或 `1440×900 @ 60fps` 录制（若录竖屏版直接裁切中间 2:3 战场区）。
 2. **按分镜表批量抓取 6 组核心镜头**：
    - Hook：符卡单练 `spell.ex_5`（糖包 1 秒成女切 Q 版终符）；
@@ -98,7 +98,7 @@ python tools/rebuild-roster.py       # 一键全量重建 54 静图 + 54 动态�
    - 增量爽刷：实验室 `全武器满开` + `200层糖包` + `Space` 超载（顺带录 Mistral 回旋法棍 / DeepSeek 鲸针）；
    - 东方硬核：彩蛋互怼对话 + `spell.s3_1` 红线激光擦弹 + 10 帧决死 Bomb Cut-in；
    - 隐藏高潮：`spell.ex_mid_2` 降智龙 429 限流激光 + 实验室 `0.5×` 慢放升格镜头；
-   - 结尾 CTA：切换 `?release=1` 录干净的正式版主大厅定版，叠上线上试玩链接 `https://wulusai2333.github.io/spectra-maidens/`。
+   - 结尾 CTA：切换 `?release=1` 录干净的正式版主大厅定版，叠上线上试玩链接 `https://danmaku.wulusai.net/`。
 3. **剪辑与合规提醒**：
    - 可直接使用游戏内原声程序化 BGM，或在设置里拉低 BGM 仅留 SFX 另配外部高燃曲；
    - 封面图可直接复用 `docs/screenshots/gameplay-showcase.webp` 叠加 `apps/web/public/assets/portraits/roster/` 透明立绘（或本机 `assets-src/characters/sheets_transparent_2k/` 超清源图）；

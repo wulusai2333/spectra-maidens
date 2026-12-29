@@ -1,7 +1,7 @@
 /**
  * Zero-dependency 2D multi-part Sprite Rig manifest parser & presentation-only runtime solver.
  *
- * Strictly complies with docs/07-sprite-rig-spec.md:
+ * Strictly complies with docs/archive/07-sprite-rig-spec.md:
  * - Arena coordinates: +X right, +Y down.
  * - Texture UV: UNPACK_FLIP_Y_WEBGL = 0, top-left (0, 0), bottom-right (1, 1).
  * - Rotation: radians, positive = clockwise.
