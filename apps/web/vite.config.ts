@@ -3,6 +3,7 @@ import path from 'node:path';
 
 export default defineConfig({
   root: __dirname,
+  base: './',
   resolve: {
     alias: {
       '@danmaku/core': path.resolve(__dirname, '../../packages/core/src/index.ts'),

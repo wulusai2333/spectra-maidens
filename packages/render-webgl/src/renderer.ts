@@ -453,14 +453,18 @@ export class WebGLDanmakuRenderer {
       this.rigPool.setDefaults(manifest.defaults);
       this.rigDefs.clear();
 
+      const basePrefix = url.includes('assets/') ? url.slice(0, url.indexOf('assets/')) : '';
+      const resolveRigUrl = (u: string) =>
+        basePrefix && u.startsWith('/assets/') ? `${basePrefix}${u.slice(1)}` : u;
+
       const tasks: Promise<boolean>[] = [];
       for (const rig of manifest.rigs.values()) {
         this.rigDefs.set(rig.slotId, rig);
         if (rig.renderMode !== 'fallback_only' && rig.atlasTexture.length > 0) {
-          tasks.push(this.loadRigAtlasTexture(rig.slotId, rig.atlasTexture));
+          tasks.push(this.loadRigAtlasTexture(rig.slotId, resolveRigUrl(rig.atlasTexture)));
         }
         if (rig.fallbackTexture.length > 0 && !this.spriteTextures.has(rig.slotId) && !this.spriteLoadGen.has(rig.slotId)) {
-          tasks.push(this.loadSpriteTexture(rig.slotId, rig.fallbackTexture, rig.baseMetrics.pixelArt));
+          tasks.push(this.loadSpriteTexture(rig.slotId, resolveRigUrl(rig.fallbackTexture), rig.baseMetrics.pixelArt));
         }
       }
 

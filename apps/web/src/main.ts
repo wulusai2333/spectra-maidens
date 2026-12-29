@@ -43,6 +43,34 @@ const PREFS_STORAGE_KEY = 'prism-danmaku:prefs:v1';
 const ARCHIVE_STORAGE_KEY = 'prism-danmaku:archive:v1';
 const DEV_UNLOCK_KEY = 'prism-danmaku:dev_unlock:v1';
 const IS_DEV_BUILD = Boolean((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV);
+const ASSET_BASE = (((import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL) || './').replace(/\/?$/, '/');
+
+function assetUrl(url: string): string {
+  if (!url || /^(https?:|data:|blob:)/i.test(url)) return url;
+  return `${ASSET_BASE}${url.replace(/^\/+/, '')}`;
+}
+
+function rebaseRosterManifest(manifest: PixelRosterManifest): PixelRosterManifest {
+  const mapTierRecord = (rec?: Readonly<Partial<Record<PixelRosterTier, string>>>) => {
+    if (!rec) return undefined;
+    const out: Partial<Record<PixelRosterTier, string>> = {};
+    for (const t of PIXEL_ROSTER_TIERS) {
+      if (rec[t]) out[t] = assetUrl(rec[t]!);
+    }
+    return out;
+  };
+  return {
+    ...manifest,
+    characters: manifest.characters.map((ch) => ({
+      ...ch,
+      sprite: assetUrl(ch.sprite),
+      portrait: assetUrl(ch.portrait),
+      portraits: mapTierRecord(ch.portraits),
+      variants: mapTierRecord(ch.variants) ?? {},
+      sheets: mapTierRecord(ch.sheets),
+    })),
+  };
+}
 
 function loadDevUnlockFlag(): boolean {
   try {
@@ -254,9 +282,9 @@ function bootstrap(): void {
   const catalog = buildDefaultCatalog();
   const world = new GameWorld(catalog, { mode: 'sandbox', seed: 2026 });
   const renderer = new WebGLDanmakuRenderer(canvas);
-  void renderer.loadSpriteTexture(SPRITE_AVATAR_A, '/assets/sprites/player_whale_pixel.png', true);
-  void renderer.loadSpriteTexture(SPRITE_MAJOR_A, '/assets/sprites/boss_dragon_pixel.png', true);
-  void renderer.loadRigManifest('/assets/sprites/rig-manifest.json');
+  void renderer.loadSpriteTexture(SPRITE_AVATAR_A, assetUrl('/assets/sprites/player_whale_pixel.png'), true);
+  void renderer.loadSpriteTexture(SPRITE_MAJOR_A, assetUrl('/assets/sprites/boss_dragon_pixel.png'), true);
+  void renderer.loadRigManifest(assetUrl('/assets/sprites/rig-manifest.json'));
   const floatText = new FloatingTextOverlay(textCanvas);
   const audio = new ArcadeAudioEngine();
 
@@ -2138,11 +2166,11 @@ function bootstrap(): void {
     applyPlayerSelection(prefs.playerCharId, prefs.playerTier, false);
   }
 
-  void fetch('/assets/sprites/pixel-roster.json')
+  void fetch(assetUrl('/assets/sprites/pixel-roster.json'))
     .then((res) => (res.ok ? res.json() : null))
     .then((raw) => {
       const parsed = parsePixelRosterManifest(raw);
-      if (parsed) mountRosterManifest(parsed);
+      if (parsed) mountRosterManifest(rebaseRosterManifest(parsed));
     })
     .catch(() => {});
 
