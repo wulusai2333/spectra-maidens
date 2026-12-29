@@ -3,6 +3,8 @@
 > 宣传别名：**《AI 娘弹幕大乱斗》 / LLM Danmaku!**
 > 在线游玩：<https://wulusai2333.github.io/spectra-maidens/>
 
+![幻想棱镜 · Spectra Maidens 实机弹幕截图（Gemini 紫发猫耳 迎战 200 层隐藏终主糖包）](./docs/screenshots/gameplay-showcase.webp)
+
 一款基于 **TypeScript + WebGL2 + WebAudio** 构建的纵版弹幕游戏，采用严格六轴正交解耦的 Monorepo 架构，将 **特效实验室**、**无尽增量推进 v3** 与 **经典东方 6 面 + 隐藏 Extra 7 面街机挑战** 统一于同一套确定性 60Hz 引擎与渲染底座之上。
 
 ---
