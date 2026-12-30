@@ -102,4 +102,190 @@ describe('Touhou Archive Manual vs AI Record Separation', () => {
     expect(archive.touhouExtraRecord.cleared).toBe(false);
     expect(archive.touhouRecords.lunatic.aiCleared).toBe(false);
   });
+
+  it('caps manual Touhou clears at Top-10, keeps single AI best, and caps Incremental clears at Top-10', async () => {
+    const {
+      recordTouhouClearEntry,
+      recordIncrementalClearEntry,
+      exportTransferCode,
+      importTransferCode,
+      RunSaveManager,
+      TOUHOU_BADGE_1CC,
+      SAVE_STORAGE_KEY,
+    } = await import('../src/archive');
+    const archive = createDefaultArchive();
+
+    for (let i = 1; i <= 12; i++) {
+      recordTouhouClearEntry(
+        archive,
+        {
+          score: i * 100_000,
+          char: 'deepseek',
+          diff: 'N',
+          stage: 'ALL',
+          flags: TOUHOU_BADGE_1CC,
+          cont: 0,
+          spell: [18, 18],
+          graze: 300,
+          lives: 2,
+          bombs: 1,
+          ts: 1_700_000_000 + i,
+        },
+        false,
+      );
+    }
+    expect(archive.touhouManualTop.length).toBe(10);
+    expect(archive.touhouManualTop[0]!.score).toBe(1_200_000);
+    expect(archive.touhouManualTop[9]!.score).toBe(300_000);
+
+    recordTouhouClearEntry(
+      archive,
+      {
+        score: 2_000_000,
+        char: 'gemini',
+        diff: 'L',
+        stage: 'ALL',
+        flags: TOUHOU_BADGE_1CC,
+        cont: 0,
+        spell: [18, 18],
+        graze: 500,
+        lives: 3,
+        bombs: 2,
+        ts: 1_700_000_100,
+      },
+      true,
+    );
+    recordTouhouClearEntry(
+      archive,
+      {
+        score: 1_500_000,
+        char: 'gemini',
+        diff: 'L',
+        stage: 'ALL',
+        flags: 0,
+        cont: 1,
+        spell: [12, 18],
+        graze: 400,
+        lives: 1,
+        bombs: 0,
+        ts: 1_700_000_101,
+      },
+      true,
+    );
+    expect(archive.touhouAiBest?.score).toBe(2_000_000);
+
+    for (let i = 1; i <= 12; i++) {
+      recordIncrementalClearEntry(archive, {
+        depth: i * 50,
+        char: 'deepseek',
+        gp: [1.5, i],
+        mvpW: ['weapon.prism_ray'],
+        asc: 2,
+        evo: 8,
+        kills: i * 1000,
+        graze: 200,
+        dur: 600,
+        auto: 0,
+        ts: 1_700_000_200 + i,
+      });
+    }
+    expect(archive.incrementalTop.length).toBe(10);
+    expect(archive.incrementalTop[0]!.depth).toBe(600);
+
+    // Checksummed transfer code round-trip + tamper detection
+    const code = exportTransferCode(null, archive);
+    expect(code.startsWith('SM1.')).toBe(true);
+    const okRes = importTransferCode(code);
+    expect(okRes.ok).toBe(true);
+    expect(okRes.archive?.touhouManualTop.length).toBe(10);
+    expect(okRes.archive?.touhouAiBest?.score).toBe(2_000_000);
+    const badRes = importTransferCode(`${code}X`);
+    expect(badRes.ok).toBe(false);
+    expect(badRes.error).toBe('checksum_mismatch');
+
+    // Multi-tab overwrite guard prevents an older tab from clobbering a newer tab's save
+    const mem = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => { mem.set(k, v); },
+      removeItem: (k: string) => { mem.delete(k); },
+    };
+    const tabA = new RunSaveManager();
+    const tabB = new RunSaveManager();
+    const fakeSave = { version: 1, depth: 50 } as unknown as import('@danmaku/engine').GameSaveState;
+    expect(tabA.saveRun(fakeSave, { storage: fakeStorage }).ok).toBe(true);
+    // Simulate Tab B having an older timestamp view and Tab A saving again later
+    const rawEnv = JSON.parse(mem.get(SAVE_STORAGE_KEY)!);
+    rawEnv.savedAt += 5000;
+    mem.set(SAVE_STORAGE_KEY, JSON.stringify(rawEnv));
+    const conflict = tabB.saveRun({ version: 1, depth: 10 } as unknown as import('@danmaku/engine').GameSaveState, { storage: fakeStorage });
+    expect(conflict.ok).toBe(false);
+    expect(conflict.reason).toBe('tab_conflict');
+  });
+
+  it('preserves backup slots against corrupt primary data, migrates legacy bare saves, and restores cleanly', async () => {
+    const {
+      ARCHIVE_STORAGE_KEY,
+      ARCHIVE_BACKUP_KEY,
+      SAVE_STORAGE_KEY,
+      SAVE_BACKUP_KEY,
+      loadArchive,
+      saveArchive,
+      RunSaveManager,
+      exportTransferCode,
+      importTransferCode,
+    } = await import('../src/archive');
+
+    const mem = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => { mem.set(k, v); },
+      removeItem: (k: string) => { mem.delete(k); },
+    };
+
+    // 1. Archive fallback from corrupt primary + never overwrite good backup with corrupt primary
+    const goodArchive = createDefaultArchive();
+    goodArchive.touhouRecords.normal.hiScore = 888_888;
+    goodArchive.touhouRecords.normal.cleared = true;
+    mem.set(ARCHIVE_BACKUP_KEY, JSON.stringify(goodArchive));
+    mem.set(ARCHIVE_STORAGE_KEY, '{corrupted_json');
+
+    const loaded = loadArchive(fakeStorage);
+    expect(loaded.touhouRecords.normal.hiScore).toBe(888_888);
+
+    const nextArchive = createDefaultArchive();
+    nextArchive.touhouRecords.hard.hiScore = 999_999;
+    expect(saveArchive(nextArchive, fakeStorage)).toBe(true);
+    // Backup must still be the good archive, NOT '{corrupted_json'
+    expect(JSON.parse(mem.get(ARCHIVE_BACKUP_KEY)!).touhouRecords.normal.hiScore).toBe(888_888);
+
+    // 2. Legacy bare GameSaveState migration + backup protection + restoreBackup
+    const legacySave = { version: 1, depth: 75, level: 22, savedAtMs: 1_700_000_000_000 } as unknown as import('@danmaku/engine').GameSaveState;
+    mem.set(SAVE_STORAGE_KEY, JSON.stringify(legacySave));
+    const mgr = new RunSaveManager();
+    const migrated = mgr.loadRun(fakeStorage);
+    expect(migrated?.depth).toBe(75);
+
+    const newerSave = { version: 1, depth: 100, level: 30 } as unknown as import('@danmaku/engine').GameSaveState;
+    expect(mgr.saveRun(newerSave, { updateBackup: true, storage: fakeStorage }).ok).toBe(true);
+    expect(mem.has(SAVE_BACKUP_KEY)).toBe(true);
+
+    // Corrupt primary save should not clobber valid SAVE_BACKUP_KEY on subsequent save
+    mem.set(SAVE_STORAGE_KEY, '{broken');
+    const latestSave = { version: 1, depth: 120, level: 35 } as unknown as import('@danmaku/engine').GameSaveState;
+    expect(mgr.saveRun(latestSave, { updateBackup: true, storage: fakeStorage }).ok).toBe(true);
+    expect(JSON.parse(mem.get(SAVE_BACKUP_KEY)!).depth).toBe(75);
+
+    const restored = mgr.restoreBackup(fakeStorage);
+    expect(restored.run?.depth).toBe(75);
+    expect(restored.archive.touhouRecords.normal.hiScore).toBe(888_888);
+
+    // 3. Transfer code round-trip with run payload & malformed code rejection
+    const fullCode = exportTransferCode(latestSave, goodArchive);
+    const fullRes = importTransferCode(fullCode);
+    expect(fullRes.ok).toBe(true);
+    expect(fullRes.run?.depth).toBe(120);
+    expect(fullRes.archive?.touhouRecords.normal.hiScore).toBe(888_888);
+    expect(importTransferCode('BAD.CODE').error).toBe('invalid_format');
+  });
 });

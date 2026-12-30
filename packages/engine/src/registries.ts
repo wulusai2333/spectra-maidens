@@ -33,6 +33,30 @@ export interface CompiledBulletRecipe {
   readonly phases: readonly CompiledBulletPhase[];
 }
 
+export const ENEMY_TRAIT_AURA_HASTE = 1 << 0;
+export const ENEMY_TRAIT_PORTAL_SUMMON = 1 << 1;
+export const ENEMY_TRAIT_BLINK_STEP = 1 << 2;
+export const ENEMY_TRAIT_FRONT_SHIELD = 1 << 3;
+export const ENEMY_TRAIT_REFLECT_CYCLE = 1 << 4;
+export const ENEMY_TRAIT_KAMIKAZE_BURST = 1 << 5;
+export const ENEMY_TRAIT_SNIPER_TELEGRAPH = 1 << 6;
+export const ENEMY_TRAIT_BOSS_RITUALS = 1 << 7;
+export const ENEMY_TRAIT_SPLIT_ON_DEATH = 1 << 8;
+export const ENEMY_TRAIT_ORBIT_GUARD = 1 << 9;
+
+const ENEMY_TRAIT_BITS: Readonly<Record<string, number>> = {
+  aura_haste: ENEMY_TRAIT_AURA_HASTE,
+  portal_summon: ENEMY_TRAIT_PORTAL_SUMMON,
+  blink_step: ENEMY_TRAIT_BLINK_STEP,
+  front_shield: ENEMY_TRAIT_FRONT_SHIELD,
+  reflect_cycle: ENEMY_TRAIT_REFLECT_CYCLE,
+  kamikaze_burst: ENEMY_TRAIT_KAMIKAZE_BURST,
+  sniper_telegraph: ENEMY_TRAIT_SNIPER_TELEGRAPH,
+  boss_rituals: ENEMY_TRAIT_BOSS_RITUALS,
+  split_on_death: ENEMY_TRAIT_SPLIT_ON_DEATH,
+  orbit_guard: ENEMY_TRAIT_ORBIT_GUARD,
+};
+
 export interface CompiledEnemyDef {
   readonly index: number;
   readonly def: EnemyDef;
@@ -40,6 +64,7 @@ export interface CompiledEnemyDef {
   readonly locomotionIndex: number;
   readonly attackEmitterIndex: number;
   readonly attackBulletIndex: number;
+  readonly traitMask: number;
 }
 
 export interface CompiledCatalog {
@@ -235,6 +260,12 @@ export class ContentRegistry {
           throw new Error(`Enemy "${e.id}" attack references unknown emitter/bullet`);
         }
       }
+      let traitMask = 0;
+      if (e.traits) {
+        for (let ti = 0; ti < e.traits.length; ti++) {
+          traitMask |= ENEMY_TRAIT_BITS[e.traits[ti]!] ?? 0;
+        }
+      }
       enemyById.set(e.id, compiledEnemies.length);
       compiledEnemies.push({
         index: compiledEnemies.length,
@@ -243,6 +274,7 @@ export class ContentRegistry {
         locomotionIndex,
         attackEmitterIndex,
         attackBulletIndex,
+        traitMask,
       });
     }
 

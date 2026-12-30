@@ -91,6 +91,7 @@ export class FloatingTextOverlay {
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
 
+    const drag = dtSec > 0 ? Math.pow(0.96, dtSec * 60) : 1;
     for (let i = 0; i < this.pool.length; i++) {
       const it = this.pool[i]!;
       if (!it.alive) continue;
@@ -100,7 +101,7 @@ export class FloatingTextOverlay {
         continue;
       }
       it.y += it.vy * dtSec;
-      it.vy *= 0.96;
+      it.vy *= drag;
 
       const t = it.age / it.life;
       const isLongText = it.life >= 2.5;

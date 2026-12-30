@@ -36,13 +36,6 @@ const UNIVERSAL_BUFFS: readonly UniversalBuffTemplate[] = [
     colorHex: 0x38bdf8,
   },
   {
-    buffKey: 'shield',
-    title: '绝对防壁 · 挂机坚盾',
-    tag: '盾血 +35%',
-    description: '护盾与防线生命上限 +35%，护盾自动回充速度加快，站桩更稳健',
-    colorHex: 0x4ade80,
-  },
-  {
     buffKey: 'graze_overdrive',
     title: '极险擦弹 · 秘仪共鸣',
     tag: '擦弹/秘仪 +35%',
@@ -124,10 +117,6 @@ export class EvolutionManager {
 
   getFireRateMultiplier(): number {
     return Math.pow(1.10, this.buffs.fireRateStacks);
-  }
-
-  getDefenseMultiplier(): number {
-    return Math.pow(1.35, this.buffs.shieldStacks);
   }
 
   getGrazeOverdriveMultiplier(): number {

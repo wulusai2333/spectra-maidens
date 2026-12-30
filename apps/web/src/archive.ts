@@ -1,6 +1,19 @@
-import type { TouhouDifficulty } from '@danmaku/engine';
+import type { GameSaveState, TouhouDifficulty } from '@danmaku/engine';
 
 export const ARCHIVE_STORAGE_KEY = 'prism-danmaku:archive:v1';
+export const ARCHIVE_BACKUP_KEY = 'prism-danmaku:archive:v1:backup';
+export const SAVE_STORAGE_KEY = 'prism-danmaku:save:v1';
+export const SAVE_BACKUP_KEY = 'prism-danmaku:save:v1:backup';
+export const INCREMENTAL_AUTO_SAVE_MS = 5 * 60 * 1000; // >= 5 minutes idle fallback
+export const MAX_CLEAR_RECORDS = 10;
+
+export const TOUHOU_BADGE_1CC = 1 << 0; // 0 continues clear
+export const TOUHOU_BADGE_NM = 1 << 1;  // No Miss
+export const TOUHOU_BADGE_NB = 1 << 2;  // No Bomb
+export const TOUHOU_BADGE_FS = 1 << 3;  // Full Spell capture
+export const TOUHOU_BADGE_EX = 1 << 4;  // Extra stage clear
+
+export type TouhouDiffShort = 'E' | 'N' | 'H' | 'L' | 'EX';
 
 export const TOUHOU_DIFFICULTY_KEYS: readonly TouhouDifficulty[] = [
   'easy',
@@ -20,6 +33,36 @@ export interface TouhouDifficultyRecord {
   aiOneCC: boolean;
 }
 
+/** Compact (~120B) Touhou clear record for the Top-10 manual board or single AI best slot. */
+export interface TouhouClearRecord {
+  readonly score: number;
+  readonly char: string;
+  readonly diff: TouhouDiffShort;
+  readonly stage: number | 'ALL';
+  readonly flags: number;
+  readonly cont: number;
+  readonly spell: readonly [captured: number, total: number];
+  readonly graze: number;
+  readonly lives: number;
+  readonly bombs: number;
+  readonly ts: number; // Unix seconds
+}
+
+/** Compact (~130B) Incremental clear/prestige record for the Top-10 build monument board. */
+export interface IncrementalClearRecord {
+  readonly depth: number;
+  readonly char: string;
+  readonly gp: readonly [m: number, e: number];
+  readonly mvpW: readonly string[]; // Top 1-2 weapon short IDs
+  readonly asc: number;
+  readonly evo: number;
+  readonly kills: number;
+  readonly graze: number;
+  readonly dur: number; // Run duration in seconds
+  readonly auto: 0 | 1; // 1 = AI autopilot enabled, 0 = manual
+  readonly ts: number;  // Unix seconds
+}
+
 export interface ArchiveStore {
   touhouRecords: Record<TouhouDifficulty, TouhouDifficultyRecord>;
   touhouExtraRecord: TouhouDifficultyRecord;
@@ -28,6 +71,51 @@ export interface ArchiveStore {
   spellsCaptured: string[];
   /** AI-assisted spell captures (kept separate from manual captures) */
   aiSpellsCaptured: string[];
+  /** Top-10 pure-manual Touhou clear leaderboard */
+  touhouManualTop: TouhouClearRecord[];
+  /** Single highest-score AI spectator Touhou record */
+  touhouAiBest: TouhouClearRecord | null;
+  /** Top-10 Incremental prestige / milestone clear records */
+  incrementalTop: IncrementalClearRecord[];
+}
+
+export interface StoredRunEnvelope {
+  readonly v: 1;
+  readonly tabId: string;
+  readonly savedAt: number; // Unix ms
+  readonly data: GameSaveState;
+}
+
+export interface RunSaveResult {
+  readonly ok: boolean;
+  readonly reason?: 'tab_conflict' | 'storage_error';
+}
+
+export interface TransferImportResult {
+  readonly ok: boolean;
+  readonly error?: 'invalid_format' | 'checksum_mismatch' | 'invalid_payload';
+  readonly run?: GameSaveState | null;
+  readonly archive?: ArchiveStore;
+}
+
+type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+function getDefaultStorage(): StorageLike | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+export function requestPersistentStorage(): void {
+  try {
+    if (typeof navigator !== 'undefined') {
+      void navigator.storage?.persist?.();
+    }
+  } catch {
+    // Ignore unsupported browsers / restricted contexts
+  }
 }
 
 export function createEmptyDifficultyRecord(): TouhouDifficultyRecord {
@@ -53,7 +141,16 @@ export function createDefaultArchive(): ArchiveStore {
     spellsSeen: [],
     spellsCaptured: [],
     aiSpellsCaptured: [],
+    touhouManualTop: [],
+    touhouAiBest: null,
+    incrementalTop: [],
   };
+}
+
+function clampInt(val: unknown, min: number, max: number, fallback = min): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
 }
 
 function sanitizeDifficultyRecord(rec?: Partial<TouhouDifficultyRecord> | null): TouhouDifficultyRecord {
@@ -66,6 +163,116 @@ function sanitizeDifficultyRecord(rec?: Partial<TouhouDifficultyRecord> | null):
     aiCleared: !!rec.aiCleared,
     aiOneCC: !!rec.aiOneCC,
   };
+}
+
+export function toTouhouDiffShort(diff: TouhouDifficulty, isExtra: boolean): TouhouDiffShort {
+  if (isExtra) return 'EX';
+  switch (diff) {
+    case 'easy': return 'E';
+    case 'hard': return 'H';
+    case 'lunatic': return 'L';
+    default: return 'N';
+  }
+}
+
+function sanitizeTouhouClearRecord(raw: unknown): TouhouClearRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const score = clampInt(r.score, 0, Number.MAX_SAFE_INTEGER, -1);
+  const char = typeof r.char === 'string' && r.char.length > 0 ? r.char.slice(0, 32) : '';
+  if (score < 0 || !char) return null;
+  const diffRaw = r.diff;
+  const diff: TouhouDiffShort =
+    diffRaw === 'E' || diffRaw === 'N' || diffRaw === 'H' || diffRaw === 'L' || diffRaw === 'EX'
+      ? diffRaw
+      : 'N';
+  const stage: number | 'ALL' = r.stage === 'ALL' ? 'ALL' : clampInt(r.stage, 1, 7, 1);
+  const spRaw = Array.isArray(r.spell) ? r.spell : [0, 0];
+  const cap = clampInt(spRaw[0], 0, 999, 0);
+  const tot = Math.max(cap, clampInt(spRaw[1], 0, 999, cap));
+  return {
+    score,
+    char,
+    diff,
+    stage,
+    flags: clampInt(r.flags, 0, 0xffff, 0),
+    cont: clampInt(r.cont, 0, 999, 0),
+    spell: [cap, tot],
+    graze: clampInt(r.graze, 0, Number.MAX_SAFE_INTEGER, 0),
+    lives: clampInt(r.lives, 0, 99, 0),
+    bombs: clampInt(r.bombs, 0, 99, 0),
+    ts: clampInt(r.ts, 0, 9_999_999_999, Math.floor(Date.now() / 1000)),
+  };
+}
+
+function sanitizeIncrementalClearRecord(raw: unknown): IncrementalClearRecord | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const depth = clampInt(r.depth, 1, 1_000_000, 0);
+  const char = typeof r.char === 'string' && r.char.length > 0 ? r.char.slice(0, 32) : '';
+  if (depth < 1 || !char) return null;
+  const gpRaw = Array.isArray(r.gp) ? r.gp : [0, 0];
+  const gpM = Number.isFinite(Number(gpRaw[0])) ? Math.max(0, Number(gpRaw[0])) : 0;
+  const gpE = clampInt(gpRaw[1], -999_999, 999_999, 0);
+  const mvpW = Array.isArray(r.mvpW)
+    ? r.mvpW
+        .filter((x): x is string => typeof x === 'string' && x.length > 0)
+        .slice(0, 2)
+        .map((x) => x.slice(0, 48))
+    : [];
+  return {
+    depth,
+    char,
+    gp: [gpM, gpE],
+    mvpW,
+    asc: clampInt(r.asc, 0, 99, 0),
+    evo: clampInt(r.evo, 0, 9999, 0),
+    kills: clampInt(r.kills, 0, Number.MAX_SAFE_INTEGER, 0),
+    graze: clampInt(r.graze, 0, Number.MAX_SAFE_INTEGER, 0),
+    dur: clampInt(r.dur, 0, 999_999_999, 0),
+    auto: r.auto === 1 || r.auto === true ? 1 : 0,
+    ts: clampInt(r.ts, 0, 9_999_999_999, Math.floor(Date.now() / 1000)),
+  };
+}
+
+function compareBigTuple(a: readonly [number, number], b: readonly [number, number]): number {
+  if (a[0] === 0 && b[0] === 0) return 0;
+  if (a[0] === 0) return -1;
+  if (b[0] === 0) return 1;
+  if (a[1] !== b[1]) return a[1] - b[1];
+  return a[0] - b[0];
+}
+
+function sortAndTrimTouhouTop(list: readonly TouhouClearRecord[]): TouhouClearRecord[] {
+  const seen = new Set<string>();
+  const deduped: TouhouClearRecord[] = [];
+  for (const item of list) {
+    const sig = `${item.ts}:${item.score}:${item.char}:${item.diff}`;
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    deduped.push(item);
+  }
+  deduped.sort((a, b) => b.score - a.score || b.ts - a.ts);
+  return deduped.slice(0, MAX_CLEAR_RECORDS);
+}
+
+function sortAndTrimIncrementalTop(list: readonly IncrementalClearRecord[]): IncrementalClearRecord[] {
+  const seen = new Set<string>();
+  const deduped: IncrementalClearRecord[] = [];
+  for (const item of list) {
+    const sig = `${item.ts}:${item.depth}:${item.char}:${item.gp[0]}e${item.gp[1]}`;
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    deduped.push(item);
+  }
+  deduped.sort(
+    (a, b) =>
+      b.depth - a.depth ||
+      compareBigTuple(b.gp, a.gp) ||
+      a.dur - b.dur ||
+      b.ts - a.ts,
+  );
+  return deduped.slice(0, MAX_CLEAR_RECORDS);
 }
 
 export function parseArchiveJson(raw: string | null): ArchiveStore {
@@ -91,30 +298,127 @@ export function parseArchiveJson(raw: string | null): ArchiveStore {
     if (Array.isArray(p.aiSpellsCaptured)) {
       out.aiSpellsCaptured = p.aiSpellsCaptured.filter((s): s is string => typeof s === 'string');
     }
+    if (Array.isArray(p.touhouManualTop)) {
+      out.touhouManualTop = sortAndTrimTouhouTop(
+        p.touhouManualTop.map(sanitizeTouhouClearRecord).filter((x): x is TouhouClearRecord => x !== null),
+      );
+    }
+    if (p.touhouAiBest) {
+      out.touhouAiBest = sanitizeTouhouClearRecord(p.touhouAiBest);
+    }
+    if (Array.isArray(p.incrementalTop)) {
+      out.incrementalTop = sortAndTrimIncrementalTop(
+        p.incrementalTop.map(sanitizeIncrementalClearRecord).filter((x): x is IncrementalClearRecord => x !== null),
+      );
+    }
     return out;
   } catch {
     return def;
   }
 }
 
-export function loadArchive(storage: Pick<Storage, 'getItem'> | null = typeof window !== 'undefined' ? window.localStorage : null): ArchiveStore {
+function mergeDiffRec(a: TouhouDifficultyRecord, b: TouhouDifficultyRecord): TouhouDifficultyRecord {
+  return {
+    hiScore: Math.max(a.hiScore, b.hiScore),
+    cleared: a.cleared || b.cleared,
+    oneCC: a.oneCC || b.oneCC,
+    aiHiScore: Math.max(a.aiHiScore, b.aiHiScore),
+    aiCleared: a.aiCleared || b.aiCleared,
+    aiOneCC: a.aiOneCC || b.aiOneCC,
+  };
+}
+
+function mergeUniqueStrings(a: readonly string[], b: readonly string[]): string[] {
+  const out = [...a];
+  const seen = new Set(out);
+  for (const s of b) {
+    if (!seen.has(s)) {
+      seen.add(s);
+      out.push(s);
+    }
+  }
+  return out;
+}
+
+/** Monotonic archive merge so concurrent tabs never clobber each other's records. */
+export function mergeArchives(base: ArchiveStore, incoming: ArchiveStore): ArchiveStore {
+  const out = createDefaultArchive();
+  for (const d of TOUHOU_DIFFICULTY_KEYS) {
+    out.touhouRecords[d] = mergeDiffRec(base.touhouRecords[d], incoming.touhouRecords[d]);
+  }
+  out.touhouExtraRecord = mergeDiffRec(base.touhouExtraRecord, incoming.touhouExtraRecord);
+  out.spellsSeen = mergeUniqueStrings(base.spellsSeen, incoming.spellsSeen);
+  out.spellsCaptured = mergeUniqueStrings(base.spellsCaptured, incoming.spellsCaptured);
+  out.aiSpellsCaptured = mergeUniqueStrings(base.aiSpellsCaptured, incoming.aiSpellsCaptured);
+  out.touhouManualTop = sortAndTrimTouhouTop([...base.touhouManualTop, ...incoming.touhouManualTop]);
+  if (base.touhouAiBest && incoming.touhouAiBest) {
+    out.touhouAiBest =
+      incoming.touhouAiBest.score >= base.touhouAiBest.score
+        ? incoming.touhouAiBest
+        : base.touhouAiBest;
+  } else {
+    out.touhouAiBest = base.touhouAiBest ?? incoming.touhouAiBest;
+  }
+  out.incrementalTop = sortAndTrimIncrementalTop([...base.incrementalTop, ...incoming.incrementalTop]);
+  return out;
+}
+
+export function loadArchive(
+  storage: Pick<Storage, 'getItem'> | null = getDefaultStorage(),
+): ArchiveStore {
   if (!storage) return createDefaultArchive();
   try {
-    return parseArchiveJson(storage.getItem(ARCHIVE_STORAGE_KEY));
+    const primaryRaw = storage.getItem(ARCHIVE_STORAGE_KEY);
+    if (primaryRaw) {
+      JSON.parse(primaryRaw);
+      return parseArchiveJson(primaryRaw);
+    }
   } catch {
-    return createDefaultArchive();
+    // Primary corrupted, fall back to backup slot below
   }
+  try {
+    const backupRaw = storage.getItem(ARCHIVE_BACKUP_KEY);
+    if (backupRaw) return parseArchiveJson(backupRaw);
+  } catch {
+    // Ignore
+  }
+  return createDefaultArchive();
 }
 
 export function saveArchive(
   store: ArchiveStore,
-  storage: Pick<Storage, 'setItem'> | null = typeof window !== 'undefined' ? window.localStorage : null,
-): void {
-  if (!storage) return;
+  storage: Pick<Storage, 'setItem'> & Partial<Pick<Storage, 'getItem'>> | null = getDefaultStorage(),
+  opts: { skipMerge?: boolean } = {},
+): boolean {
+  if (!storage) return false;
   try {
-    storage.setItem(ARCHIVE_STORAGE_KEY, JSON.stringify(store));
+    let toWrite = store;
+    const prevRaw = typeof storage.getItem === 'function' ? storage.getItem(ARCHIVE_STORAGE_KEY) : null;
+    if (prevRaw) {
+      let prevValid = false;
+      try {
+        const parsedPrev = JSON.parse(prevRaw);
+        prevValid = Boolean(parsedPrev && typeof parsedPrev === 'object');
+      } catch {
+        prevValid = false;
+      }
+      if (prevValid) {
+        if (!opts.skipMerge) {
+          toWrite = mergeArchives(parseArchiveJson(prevRaw), store);
+          // Reflect merged monotonic records back into caller's in-memory store
+          Object.assign(store, toWrite);
+        }
+        try {
+          storage.setItem(ARCHIVE_BACKUP_KEY, prevRaw);
+        } catch {
+          // Best-effort backup; never block primary save under tight quota
+        }
+      }
+    }
+    storage.setItem(ARCHIVE_STORAGE_KEY, JSON.stringify(toWrite));
+    return true;
   } catch {
-    // Ignore storage errors
+    return false;
   }
 }
 
@@ -212,4 +516,274 @@ export function recordTouhouProgress(
   }
 
   return { dirty, newlyUnlockedMainClear };
+}
+
+/**
+ * Records a Touhou clear into the compact Top-10 manual board (if manual)
+ * or updates the single highest-score AI spectator slot (if AI was used).
+ */
+export function recordTouhouClearEntry(
+  archive: ArchiveStore,
+  entry: TouhouClearRecord,
+  usedAi: boolean,
+): boolean {
+  const clean = sanitizeTouhouClearRecord(entry);
+  if (!clean) return false;
+
+  if (usedAi) {
+    if (!archive.touhouAiBest || clean.score > archive.touhouAiBest.score) {
+      archive.touhouAiBest = clean;
+      return true;
+    }
+    return false;
+  }
+
+  archive.touhouManualTop = sortAndTrimTouhouTop([...archive.touhouManualTop, clean]);
+  return true;
+}
+
+/** Records an Incremental prestige/milestone run into the compact Top-10 board. */
+export function recordIncrementalClearEntry(
+  archive: ArchiveStore,
+  entry: IncrementalClearRecord,
+): boolean {
+  const clean = sanitizeIncrementalClearRecord(entry);
+  if (!clean) return false;
+  archive.incrementalTop = sortAndTrimIncrementalTop([...archive.incrementalTop, clean]);
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Versioned Run Save Manager (Multi-Tab Guard + Backup Slot + Migration)
+// ---------------------------------------------------------------------------
+
+export function migrateRunSave(raw: unknown): GameSaveState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  // Future v1 -> v2 schema migrations plug in here before final validation
+  if (obj.version !== 1) return null;
+  if (!Number.isFinite(obj.depth) || (obj.depth as number) < 1) return null;
+  return obj as unknown as GameSaveState;
+}
+
+function createTabId(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID().slice(0, 8);
+    }
+  } catch {
+    // Fallback below
+  }
+  return Math.random().toString(36).slice(2, 10);
+}
+
+export class RunSaveManager {
+  readonly tabId = createTabId();
+  private lastKnownSavedAt = 0;
+
+  private parseEnvelope(rawJson: string | null): StoredRunEnvelope | null {
+    if (!rawJson) return null;
+    try {
+      const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && 'data' in parsed && 'tabId' in parsed) {
+        const data = migrateRunSave(parsed.data);
+        if (!data) return null;
+        return {
+          v: 1,
+          tabId: typeof parsed.tabId === 'string' ? parsed.tabId : '',
+          savedAt: clampInt(parsed.savedAt, 0, Number.MAX_SAFE_INTEGER, 0),
+          data,
+        };
+      }
+      // Seamless migration for legacy bare GameSaveState stored directly under SAVE_STORAGE_KEY
+      const legacy = migrateRunSave(parsed);
+      if (!legacy) return null;
+      return {
+        v: 1,
+        tabId: '',
+        savedAt: clampInt(legacy.savedAtMs, 0, Number.MAX_SAFE_INTEGER, 0),
+        data: legacy,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  loadRun(storage: Pick<Storage, 'getItem'> | null = getDefaultStorage()): GameSaveState | null {
+    if (!storage) return null;
+    try {
+      const primary = this.parseEnvelope(storage.getItem(SAVE_STORAGE_KEY));
+      if (primary) {
+        this.lastKnownSavedAt = Math.max(this.lastKnownSavedAt, primary.savedAt);
+        return primary.data;
+      }
+      const backup = this.parseEnvelope(storage.getItem(SAVE_BACKUP_KEY));
+      if (backup) {
+        this.lastKnownSavedAt = Math.max(this.lastKnownSavedAt, backup.savedAt);
+        return backup.data;
+      }
+    } catch {
+      // Ignore storage restrictions
+    }
+    return null;
+  }
+
+  saveRun(
+    state: GameSaveState,
+    opts: {
+      updateBackup?: boolean;
+      forceOverwrite?: boolean;
+      storage?: Pick<Storage, 'getItem' | 'setItem'> | null;
+    } = {},
+  ): RunSaveResult {
+    const storage = opts.storage === undefined ? getDefaultStorage() : opts.storage;
+    if (!storage) return { ok: false, reason: 'storage_error' };
+
+    try {
+      const prevRaw = storage.getItem(SAVE_STORAGE_KEY);
+      const existing = prevRaw ? this.parseEnvelope(prevRaw) : null;
+      if (!opts.forceOverwrite && existing) {
+        if (
+          existing.tabId &&
+          existing.tabId !== this.tabId &&
+          existing.savedAt > this.lastKnownSavedAt
+        ) {
+          return { ok: false, reason: 'tab_conflict' };
+        }
+      }
+
+      const now = Date.now();
+      const envelope: StoredRunEnvelope = {
+        v: 1,
+        tabId: this.tabId,
+        savedAt: now,
+        data: state,
+      };
+      const serialized = JSON.stringify(envelope);
+
+      if (opts.updateBackup && prevRaw && existing) {
+        try {
+          storage.setItem(SAVE_BACKUP_KEY, prevRaw);
+        } catch {
+          // Best-effort backup; never block primary save under tight quota
+        }
+      }
+      storage.setItem(SAVE_STORAGE_KEY, serialized);
+      this.lastKnownSavedAt = now;
+      return { ok: true };
+    } catch {
+      return { ok: false, reason: 'storage_error' };
+    }
+  }
+
+  clearRun(storage: Pick<Storage, 'removeItem'> | null = getDefaultStorage()): void {
+    if (!storage) return;
+    try {
+      storage.removeItem(SAVE_STORAGE_KEY);
+      storage.removeItem(SAVE_BACKUP_KEY);
+      this.lastKnownSavedAt = 0;
+    } catch {
+      // Ignore
+    }
+  }
+
+  hasBackup(storage: Pick<Storage, 'getItem'> | null = getDefaultStorage()): boolean {
+    if (!storage) return false;
+    try {
+      return Boolean(storage.getItem(SAVE_BACKUP_KEY) || storage.getItem(ARCHIVE_BACKUP_KEY));
+    } catch {
+      return false;
+    }
+  }
+
+  restoreBackup(storage: StorageLike | null = getDefaultStorage()): {
+    run: GameSaveState | null;
+    archive: ArchiveStore;
+  } {
+    if (storage) {
+      try {
+        const runBk = storage.getItem(SAVE_BACKUP_KEY);
+        if (runBk) storage.setItem(SAVE_STORAGE_KEY, runBk);
+        const archBk = storage.getItem(ARCHIVE_BACKUP_KEY);
+        if (archBk) storage.setItem(ARCHIVE_STORAGE_KEY, archBk);
+      } catch {
+        // Ignore
+      }
+    }
+    this.lastKnownSavedAt = 0;
+    return {
+      run: this.loadRun(storage),
+      archive: loadArchive(storage),
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Checksummed Transfer Code: SM1.<8hex>.<base64>
+// ---------------------------------------------------------------------------
+
+function fnv1a32Hex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+function toBase64Utf8(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]!);
+  }
+  return btoa(bin);
+}
+
+function fromBase64Utf8(b64: string): string {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+export function exportTransferCode(run: GameSaveState | null, archive: ArchiveStore): string {
+  const payload = {
+    v: 1,
+    exportedAt: Math.floor(Date.now() / 1000),
+    run,
+    archive,
+  };
+  const b64 = toBase64Utf8(JSON.stringify(payload));
+  const checksum = fnv1a32Hex(b64);
+  return `SM1.${checksum}.${b64}`;
+}
+
+export function importTransferCode(code: string): TransferImportResult {
+  const trimmed = code.trim();
+  const parts = trimmed.split('.');
+  if (parts.length !== 3 || parts[0] !== 'SM1') {
+    return { ok: false, error: 'invalid_format' };
+  }
+  const [, expectedHash, b64] = parts as [string, string, string];
+  if (fnv1a32Hex(b64) !== expectedHash.toLowerCase()) {
+    return { ok: false, error: 'checksum_mismatch' };
+  }
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(fromBase64Utf8(b64)) as Record<string, unknown>;
+  } catch {
+    return { ok: false, error: 'invalid_payload' };
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    return { ok: false, error: 'invalid_payload' };
+  }
+  const run = parsed.run ? migrateRunSave(parsed.run) : null;
+  if (parsed.run && !run) {
+    return { ok: false, error: 'invalid_payload' };
+  }
+  const archive = parseArchiveJson(JSON.stringify(parsed.archive ?? {}));
+  return { ok: true, run, archive };
 }

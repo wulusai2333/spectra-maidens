@@ -13,6 +13,7 @@ import {
   PICKUP_POWER_SMALL,
   PICKUP_PURIFY_ORB,
 } from './pickups';
+import { ENEMY_TRAIT_KAMIKAZE_BURST } from './registries';
 import { BEAM_FLAG_HOSTILE_LETHAL } from './tables';
 import type { GameWorld, PlayerInputState } from './world';
 
@@ -238,8 +239,7 @@ export class SuperAutoPilot {
       const isB = enemies.isBoss[r] === 1;
       const isE = enemies.isElite[r] === 1;
       if (isB) hasBoss = true;
-      const eDef = world.catalog.enemies[enemies.defId[r]!]?.def;
-      if (eDef?.traits?.includes('kamikaze_burst') && Math.hypot(ex - px, ey - py) < 220) {
+      if (((world.catalog.enemies[enemies.defId[r]!]?.traitMask ?? 0) & ENEMY_TRAIT_KAMIKAZE_BURST) !== 0 && Math.hypot(ex - px, ey - py) < 220) {
         kamikazeNear = true;
       }
       const score = (isB ? 10_000 : isE ? 2_500 : 0) + ey * 1.1 - Math.abs(ex - px) * 0.4;
@@ -619,8 +619,7 @@ export class SuperAutoPilot {
         if (kamikazeNear) {
           for (let r = 0; r < eMax; r++) {
             if (enemies.pool.alive[r] === 0) continue;
-            const eDef = world.catalog.enemies[enemies.defId[r]!]?.def;
-            if (!eDef?.traits?.includes('kamikaze_burst')) continue;
+            if (((world.catalog.enemies[enemies.defId[r]!]?.traitMask ?? 0) & ENEMY_TRAIT_KAMIKAZE_BURST) === 0) continue;
             const kr = playerHitR + enemies.radius[r]! * 0.55 + 14;
             const d = Math.hypot(enemies.x[r]! - cx, enemies.y[r]! - cy);
             if (d < kr) {

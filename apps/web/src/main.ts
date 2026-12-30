@@ -1,5 +1,5 @@
 import './styles.css';
-import { createInstanceLayer, createRenderSnapshot, FIXED_DT, SPRITE_AVATAR_A, SPRITE_MAJOR_A } from '@danmaku/core';
+import { createInstanceLayer, createRenderSnapshot, FIXED_DT, formatBigNum, SPRITE_AVATAR_A, SPRITE_MAJOR_A } from '@danmaku/core';
 import {
   ALL_TOUHOU_SPELLS,
   ALL_TOUHOU_SPELLS_WITH_EXTRA,
@@ -39,15 +39,24 @@ import { ArcadeAudioEngine } from '@danmaku/audio';
 import { InputController } from './input';
 import { FloatingTextOverlay } from './floating-text';
 import {
+  exportTransferCode,
   getTouhouRecordForRun,
   hasClearedMainTouhouRecord,
+  importTransferCode,
+  INCREMENTAL_AUTO_SAVE_MS,
   loadArchive,
+  recordIncrementalClearEntry,
+  recordTouhouClearEntry,
   recordTouhouProgress,
+  requestPersistentStorage,
+  RunSaveManager,
   saveArchive,
+  TOUHOU_BADGE_1CC,
+  TOUHOU_BADGE_EX,
+  TOUHOU_BADGE_FS,
   TOUHOU_DIFFICULTY_KEYS,
+  toTouhouDiffShort,
 } from './archive';
-
-const SAVE_STORAGE_KEY = 'prism-danmaku:save:v1';
 const PREFS_STORAGE_KEY = 'prism-danmaku:prefs:v1';
 const DEV_UNLOCK_KEY = 'prism-danmaku:dev_unlock:v1';
 const IS_DEV_BUILD = Boolean((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV);
@@ -125,27 +134,10 @@ interface UserPrefs {
   touhouDifficulty: TouhouDifficulty;
 }
 
-function loadSavedRun(): GameSaveState | null {
-  try {
-    const raw = window.localStorage.getItem(SAVE_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as GameSaveState;
-    if (parsed && parsed.version === 1 && Number.isFinite(parsed.depth) && parsed.depth >= 1) {
-      return parsed;
-    }
-  } catch {
-    // Ignore
-  }
-  return null;
-}
+const runSaveMgr = new RunSaveManager();
 
-function saveRunToStorage(state: GameSaveState): boolean {
-  try {
-    window.localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(state));
-    return true;
-  } catch {
-    return false;
-  }
+function loadSavedRun(): GameSaveState | null {
+  return runSaveMgr.loadRun();
 }
 
 function detectMobileDevice(): boolean {
@@ -304,6 +296,7 @@ function bootstrap(): void {
     (snapshot as { pickups: ReturnType<typeof createInstanceLayer> }).pickups = createInstanceLayer(512);
   }
 
+  requestPersistentStorage();
   const prefs = loadPrefs();
   const archive = loadArchive();
   world.setPlayerCharacter(prefs.playerCharId);
@@ -312,7 +305,24 @@ function bootstrap(): void {
   let lastHudSyncMs = 0;
   let lastAutoSaveMs = performance.now();
   let lastSavedDepth = 1;
+  let lastSavedKills = 0;
+  let arcadeSessionActive = false;
+  let archiveDirty = false;
+  let lastTouhouPhase = '';
+  let lastTouhouClearRecordKey = '';
+  let idleSaveHandle: number | null = null;
+  let incrementalRunStartMs = Date.now();
+  let incrementalRunUsedAi = false;
   let activeWeaponFilter: 'all' | 'sub' | 'ascended' = 'all';
+
+  function escapeHtml(text: string): string {
+    return text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
 
   // ---- DOM References ----
   const startOverlay = document.getElementById('start-overlay')!;
@@ -345,6 +355,8 @@ function bootstrap(): void {
   const milestoneWallEl = document.getElementById('milestone-wall')!;
   const weaponDpsListEl = document.getElementById('weapon-dps-list')!;
   const touhouRecordGridEl = document.getElementById('touhou-record-grid')!;
+  const touhouTopListEl = document.getElementById('touhou-top-list')!;
+  const incrementalTopListEl = document.getElementById('incremental-top-list')!;
   const spellArchiveGridEl = document.getElementById('spell-archive-grid')!;
   const lblSpellBookCount = document.getElementById('lbl-spell-book-count')!;
 
@@ -654,14 +666,67 @@ function bootstrap(): void {
   ptAutopilotBtn.addEventListener('click', toggleAutoPilot);
   applyAutoPilotUi();
 
-  function persistArcadeIfNeeded(reason: string): void {
-    if (world.mode !== 'arcade') return;
-    if (saveRunToStorage(world.exportSaveState())) {
+  function flushArchiveIfDirty(): void {
+    if (!archiveDirty) return;
+    if (saveArchive(archive)) { archiveDirty = false; }
+  }
+
+  function recordCurrentIncrementalClear(tel: HudTelemetry): void {
+    if (world.mode !== 'arcade' || tel.depth < 1) return;
+    const topWeapons = tel.weaponStats
+      .filter((w) => w.shareFrac > 0)
+      .slice(0, 2)
+      .map((w) => w.id);
+    const evoTotal =
+      tel.buffs.damageStacks +
+      tel.buffs.fireRateStacks +
+      tel.buffs.grazeOverdriveStacks +
+      tel.buffs.beamSplitStacks;
+    const durSec = Math.max(1, Math.round((Date.now() - incrementalRunStartMs) / 1000));
+    if (
+      recordIncrementalClearEntry(archive, {
+        depth: tel.depth,
+        char: tel.playerCharacterId,
+        gp: [world.gp.m, world.gp.e],
+        mvpW: topWeapons,
+        asc: tel.ascendedWeaponsEquipped,
+        evo: evoTotal,
+        kills: tel.kills,
+        graze: tel.grazeCount,
+        dur: durSec,
+        auto: incrementalRunUsedAi || autoPilotEnabled ? 1 : 0,
+        ts: Math.floor(Date.now() / 1000),
+      })
+    ) {
+      archiveDirty = true;
+      flushArchiveIfDirty();
+    }
+  }
+
+  function persistArcadeIfNeeded(reason: string, updateBackup = false): void {
+    if (world.mode !== 'arcade' || !arcadeSessionActive) return;
+    const res = runSaveMgr.saveRun(world.exportSaveState(), { updateBackup });
+    if (res.ok) {
       lastAutoSaveMs = performance.now();
       lastSavedDepth = world.depth;
+      lastSavedKills = world.totalKills;
       lblSaveStatus.textContent = `已存档 (${reason} · 第${world.depth}层)`;
       refreshContinueButton();
+    } else if (res.reason === 'tab_conflict') {
+      lblSaveStatus.textContent = '⚠ 其他标签页有更新进度，已暂停覆盖';
     }
+  }
+
+  function scheduleIdleIncrementalSave(): void {
+    if (idleSaveHandle !== null) return;
+    const flush = () => {
+      idleSaveHandle = null;
+      if (world.mode !== 'arcade' || !arcadeSessionActive || world.paused) return;
+      if (world.depth === lastSavedDepth && world.totalKills === lastSavedKills) return;
+      persistArcadeIfNeeded('定时', false);
+    };
+    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+    idleSaveHandle = typeof ric === 'function' ? ric(flush, { timeout: 2000 }) : window.setTimeout(flush, 0);
   }
 
   function refreshContinueButton(): void {
@@ -676,6 +741,8 @@ function bootstrap(): void {
 
   function openTitleHub(): void {
     persistArcadeIfNeeded('回大厅');
+    arcadeSessionActive = false;
+    flushArchiveIfDirty();
     input.clearAll();
     utilityModal.classList.add('hidden');
     touhouResultModal.classList.add('hidden');
@@ -697,12 +764,16 @@ function bootstrap(): void {
     if (world.mode === 'arcade' && mode !== 'arcade') {
       persistArcadeIfNeeded('切模式');
     }
+    arcadeSessionActive = false;
+    flushArchiveIfDirty();
     audio.unlock();
     autoPilot.reset();
     renderer.clearVfx();
     floatText.clear();
     lastBossCutinKey = '';
     lastResultModalKey = '';
+    lastTouhouPhase = '';
+    lastTouhouClearRecordKey = '';
     touhouResultModal.classList.add('hidden');
     touhouDialogueEl.classList.add('hidden');
     touhouSpellResultEl.classList.add('hidden');
@@ -712,7 +783,11 @@ function bootstrap(): void {
       if (opts.savedState.playerCharacterId && opts.savedState.playerCharacterId !== prefs.playerCharId) {
         applyPlayerSelection(opts.savedState.playerCharacterId, prefs.playerTier, true);
       }
+      arcadeSessionActive = true;
       lastSavedDepth = world.depth;
+      lastSavedKills = world.totalKills;
+      incrementalRunStartMs = Date.now();
+      incrementalRunUsedAi = autoPilotEnabled;
     } else if (mode === 'touhou') {
       const diff = opts.touhouDifficulty ?? prefs.touhouDifficulty;
       prefs.touhouDifficulty = diff;
@@ -723,7 +798,11 @@ function bootstrap(): void {
     } else {
       world.setPlayerCharacter(prefs.playerCharId);
       world.reset(mode);
+      if (mode === 'arcade') arcadeSessionActive = true;
       lastSavedDepth = 1;
+      lastSavedKills = 0;
+      incrementalRunStartMs = Date.now();
+      incrementalRunUsedAi = autoPilotEnabled;
     }
 
     document.body.dataset.mode = mode;
@@ -812,6 +891,7 @@ function bootstrap(): void {
         openUtilityTab('stats');
       }
       if (world.mode === 'sandbox') {
+        arcadeSessionActive = false;
         world.reset('arcade');
         world.paused = true;
         document.body.dataset.mode = 'arcade';
@@ -825,6 +905,8 @@ function bootstrap(): void {
     if (!isExtraUnlocked()) return;
     audio.unlock();
     if (world.mode === 'arcade') persistArcadeIfNeeded('进入Extra');
+    arcadeSessionActive = false;
+    flushArchiveIfDirty();
     startOverlay.classList.add('hidden');
     utilityModal.classList.add('hidden');
     touhouResultModal.classList.add('hidden');
@@ -835,6 +917,8 @@ function bootstrap(): void {
     touhouRunUsedAi = autoPilotEnabled;
     lastBossCutinKey = '';
     lastResultModalKey = '';
+    lastTouhouPhase = '';
+    lastTouhouClearRecordKey = '';
     lastBombCutinTickSeen = -1;
     btnModeSandbox.classList.remove('active');
     btnModeArcade.classList.remove('active');
@@ -849,6 +933,8 @@ function bootstrap(): void {
     if (!devUnlockActive) return;
     audio.unlock();
     if (world.mode === 'arcade') persistArcadeIfNeeded('单练');
+    arcadeSessionActive = false;
+    flushArchiveIfDirty();
     startOverlay.classList.add('hidden');
     utilityModal.classList.add('hidden');
     touhouResultModal.classList.add('hidden');
@@ -1239,6 +1325,10 @@ function bootstrap(): void {
   }
 
   let lastSpellArchiveRenderKey = '';
+  let lastTouhouRecordHtml = '';
+  let lastTouhouTopHtml = '';
+  let lastIncTopHtml = '';
+  let lastWeaponDpsHtml = '';
 
   spellArchiveGridEl.addEventListener('click', (e) => {
     const btn = (e.target as HTMLElement | null)?.closest<HTMLButtonElement>('[data-practice-spell]');
@@ -1293,10 +1383,77 @@ function bootstrap(): void {
         </div>
       `;
     };
-    touhouRecordGridEl.innerHTML = [
+    const nextTouhouRecordHtml = [
       ...TOUHOU_DIFFICULTY_KEYS.map((d) => renderRecordCard(TOUHOU_DIFFICULTIES[d].label, archive.touhouRecords[d], false)),
       renderRecordCard('★ Extra 7面', archive.touhouExtraRecord, true),
     ].join('');
+    if (nextTouhouRecordHtml !== lastTouhouRecordHtml) {
+      lastTouhouRecordHtml = nextTouhouRecordHtml;
+      touhouRecordGridEl.innerHTML = nextTouhouRecordHtml;
+    }
+
+    const resolveCharName = (id: string): string =>
+      (rosterManifest ? findRosterCharacter(rosterManifest, id)?.name : null) ?? id;
+    const resolveWeaponShort = (id: string): string => {
+      const idx = catalog.weaponById.get(id);
+      return idx !== undefined ? (catalog.weapons[idx]?.shortName ?? id) : id;
+    };
+    const fmtShortDate = (tsSec: number): string => {
+      const d = new Date(tsSec * 1000);
+      const pad = (n: number) => String(n).padStart(2, '0');
+      return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    };
+
+    const renderTouhouTopRow = (r: (typeof archive.touhouManualTop)[number], rankLabel: string, isAi: boolean): string => {
+      const badges: string[] = [];
+      if (r.flags & TOUHOU_BADGE_1CC) badges.push('<span class="hof-badge">1CC</span>');
+      if (r.flags & TOUHOU_BADGE_FS) badges.push('<span class="hof-badge">FS</span>');
+      if (r.flags & TOUHOU_BADGE_EX) badges.push('<span class="hof-badge cyan">EX</span>');
+      return `
+        <div class="hof-row ${isAi ? 'is-ai' : ''}">
+          <div class="hof-main">
+            <span class="hof-rank">${rankLabel}</span>
+            <span class="hof-score ${isAi ? 'cyan' : 'gold'}">${r.score.toLocaleString()}</span>
+            <span>${escapeHtml(resolveCharName(r.char))} · ${escapeHtml(r.diff)}</span>
+            ${badges.join('')}
+          </div>
+          <span class="hof-meta">符卡 ${r.spell[0]}/${r.spell[1]} · 擦${r.graze} · ${fmtShortDate(r.ts)}</span>
+        </div>`;
+    };
+    const thRows: string[] = archive.touhouManualTop.map((r, i) => renderTouhouTopRow(r, `#${i + 1}`, false));
+    if (archive.touhouAiBest) {
+      thRows.push(renderTouhouTopRow(archive.touhouAiBest, '🤖AI', true));
+    }
+    const nextTouhouTopHtml = thRows.length > 0
+      ? thRows.join('')
+      : '<div class="hof-empty">暂无东方通关记录（手动通关计入 Top-10，AI 观战仅记最高 1 条）</div>';
+    if (nextTouhouTopHtml !== lastTouhouTopHtml) {
+      lastTouhouTopHtml = nextTouhouTopHtml;
+      touhouTopListEl.innerHTML = nextTouhouTopHtml;
+    }
+
+    const nextIncTopHtml = archive.incrementalTop.length > 0
+      ? archive.incrementalTop.map((r, i) => {
+          const mvpText = r.mvpW.length > 0 ? r.mvpW.map(resolveWeaponShort).join('+') : '主武';
+          const durMin = Math.floor(r.dur / 60);
+          const durSec = r.dur % 60;
+          const durStr = durMin > 0 ? `${durMin}m${String(durSec).padStart(2, '0')}s` : `${durSec}s`;
+          return `
+            <div class="hof-row ${r.auto ? 'is-ai' : ''}">
+              <div class="hof-main">
+                <span class="hof-rank">#${i + 1}</span>
+                <span class="hof-score cyan">第${r.depth}层</span>
+                <span>${escapeHtml(resolveCharName(r.char))} · ${escapeHtml(mvpText)}</span>
+                <span class="hof-badge ${r.auto ? 'cyan' : ''}">${r.auto ? '托管' : '手操'}</span>
+              </div>
+              <span class="hof-meta">GP ${formatBigNum(r.gp[0], r.gp[1])} · ${durStr} · ${fmtShortDate(r.ts)}</span>
+            </div>`;
+        }).join('')
+      : '<div class="hof-empty">暂无增量通关/重构记录（每达 50 层里程碑或棱镜重构自动收录 Top-10）</div>';
+    if (nextIncTopHtml !== lastIncTopHtml) {
+      lastIncTopHtml = nextIncTopHtml;
+      incrementalTopListEl.innerHTML = nextIncTopHtml;
+    }
 
     // 18 Main + 8 Extra Spell Card Collection + One-Click Lab Practice!
     // Only rebuild DOM when spells/lock state actually changes so 100ms HUD ticks never destroy buttons mid-click!
@@ -1347,7 +1504,7 @@ function bootstrap(): void {
       }
     }
 
-    weaponDpsListEl.innerHTML = tel.weaponStats
+    const nextWeaponDpsHtml = tel.weaponStats
       .map((ws) => {
         const pct = Math.round(ws.shareFrac * 1000) / 10;
         return `
@@ -1359,6 +1516,10 @@ function bootstrap(): void {
         `;
       })
       .join('');
+    if (nextWeaponDpsHtml !== lastWeaponDpsHtml) {
+      lastWeaponDpsHtml = nextWeaponDpsHtml;
+      weaponDpsListEl.innerHTML = nextWeaponDpsHtml;
+    }
   }
 
   function syncTouhouArchive(tel: HudTelemetry): void {
@@ -1381,7 +1542,45 @@ function bootstrap(): void {
     if (res.newlyUnlockedMainClear) {
       syncDevReleaseUi();
     }
-    if (res.dirty) saveArchive(archive);
+    if (res.dirty) archiveDirty = true;
+
+    // Zero in-combat disk I/O: flush Touhou archive ONLY on Boss clear / stage_clear / victory / game_over!
+    const phaseChanged = th.stagePhase !== lastTouhouPhase;
+    lastTouhouPhase = th.stagePhase;
+    if (th.stagePhase === 'victory') {
+      const clearKey = `${th.difficulty}:${th.isExtra ? 1 : 0}:${th.score}:${th.continueCount}:${touhouRunUsedAi ? 1 : 0}`;
+      if (clearKey !== lastTouhouClearRecordKey) {
+        lastTouhouClearRecordKey = clearKey;
+        let flags = 0;
+        if (!th.continued) flags |= TOUHOU_BADGE_1CC;
+        if (th.spellsSeenRun > 0 && th.spellsCapturedRun >= th.spellsSeenRun) flags |= TOUHOU_BADGE_FS;
+        if (th.isExtra) flags |= TOUHOU_BADGE_EX;
+        if (
+          recordTouhouClearEntry(
+            archive,
+            {
+              score: th.score,
+              char: tel.playerCharacterId,
+              diff: toTouhouDiffShort(th.difficulty, th.isExtra),
+              stage: 'ALL',
+              flags,
+              cont: th.continueCount,
+              spell: [th.spellsCapturedRun, th.spellsSeenRun],
+              graze: tel.grazeCount,
+              lives: th.spareLives,
+              bombs: th.bombs,
+              ts: Math.floor(Date.now() / 1000),
+            },
+            touhouRunUsedAi,
+          )
+        ) {
+          archiveDirty = true;
+        }
+      }
+    }
+    if (phaseChanged && (th.stagePhase === 'stage_clear' || th.stagePhase === 'victory' || th.stagePhase === 'game_over')) {
+      flushArchiveIfDirty();
+    }
   }
 
   function updateHud(tel: HudTelemetry): void {
@@ -1785,8 +1984,11 @@ function bootstrap(): void {
       return;
     }
     audio.unlock();
+    recordCurrentIncrementalClear(tel);
     if (world.performPrestigeRebirth() > 0) {
-      persistArcadeIfNeeded('棱镜重构');
+      incrementalRunStartMs = Date.now();
+      incrementalRunUsedAi = autoPilotEnabled;
+      persistArcadeIfNeeded('棱镜重构', true);
       updateHud(world.getHudTelemetry());
     }
   });
@@ -1873,13 +2075,92 @@ function bootstrap(): void {
     savePrefs(prefs);
   });
 
+  document.getElementById('btn-export-save')!.addEventListener('click', async () => {
+    const runData = arcadeSessionActive && world.mode === 'arcade' ? world.exportSaveState() : loadSavedRun();
+    const code = exportTransferCode(runData, archive);
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(code);
+        lblSaveStatus.textContent = '存档码已复制到剪贴板';
+        window.alert('存档码已复制到剪贴板！（已包含增量进度、东方档案与 Top-10 荣誉榜）');
+        return;
+      }
+    } catch {
+      // Fallback to prompt copy
+    }
+    window.prompt('请手动全选复制以下存档码：', code);
+  });
+
+  document.getElementById('btn-import-save')!.addEventListener('click', () => {
+    const raw = window.prompt('请粘贴以 SM1. 开头的存档码（导入前会自动备份当前本地存档）：');
+    if (!raw || !raw.trim()) return;
+    const res = importTransferCode(raw);
+    if (!res.ok) {
+      const msg =
+        res.error === 'checksum_mismatch'
+          ? '存档码校验失败（可能复制不完整或被修改），已取消导入。'
+          : '存档码格式无效，请确认完整复制了 SM1. 开头的字符串。';
+      window.alert(msg);
+      return;
+    }
+    if (res.run) {
+      runSaveMgr.saveRun(res.run, { updateBackup: true, forceOverwrite: true });
+      if (arcadeSessionActive && world.mode === 'arcade') {
+        world.importSaveState(res.run);
+        if (res.run.playerCharacterId && res.run.playerCharacterId !== prefs.playerCharId) {
+          applyPlayerSelection(res.run.playerCharacterId, prefs.playerTier, true);
+        }
+        lastSavedDepth = world.depth;
+        lastSavedKills = world.totalKills;
+        incrementalRunStartMs = Date.now();
+        incrementalRunUsedAi = autoPilotEnabled;
+      }
+    }
+    if (res.archive) {
+      Object.assign(archive, res.archive);
+      saveArchive(archive, undefined, { skipMerge: true });
+      archiveDirty = false;
+    }
+    refreshContinueButton();
+    syncDevReleaseUi();
+    const tel = world.getHudTelemetry();
+    syncDynamicPanels(tel);
+    updateHud(tel);
+    lblSaveStatus.textContent = '存档码导入成功（旧档已备份）';
+    window.alert('存档导入成功！如发现导错，可点击「恢复备份」一键回退。');
+  });
+
+  document.getElementById('btn-restore-backup')!.addEventListener('click', () => {
+    if (!runSaveMgr.hasBackup()) {
+      window.alert('当前没有可恢复的本地备份。');
+      return;
+    }
+    if (!window.confirm('确认恢复到上一次重要节点或导入前的本地备份吗？')) return;
+    const restored = runSaveMgr.restoreBackup();
+    Object.assign(archive, restored.archive);
+    archiveDirty = false;
+    if (restored.run && arcadeSessionActive && world.mode === 'arcade') {
+      world.importSaveState(restored.run);
+      if (restored.run.playerCharacterId && restored.run.playerCharacterId !== prefs.playerCharId) {
+        applyPlayerSelection(restored.run.playerCharacterId, prefs.playerTier, true);
+      }
+      lastSavedDepth = world.depth;
+      lastSavedKills = world.totalKills;
+      incrementalRunStartMs = Date.now();
+      incrementalRunUsedAi = autoPilotEnabled;
+    }
+    refreshContinueButton();
+    syncDevReleaseUi();
+    const tel = world.getHudTelemetry();
+    syncDynamicPanels(tel);
+    updateHud(tel);
+    lblSaveStatus.textContent = '已恢复本地备份';
+  });
+
   document.getElementById('btn-clear-save')!.addEventListener('click', () => {
     if (!window.confirm('确定要清除本地【增量推进】存档吗？（东方档案与符卡记录保留）')) return;
-    try {
-      window.localStorage.removeItem(SAVE_STORAGE_KEY);
-    } catch {
-      // ignore
-    }
+    runSaveMgr.clearRun();
+    arcadeSessionActive = false;
     refreshContinueButton();
     lblSaveStatus.textContent = '增量存档已清除';
   });
@@ -2727,9 +3008,16 @@ function bootstrap(): void {
     rightWing.classList.toggle('mobile-open', mobileDrawerStep === 2);
   });
 
-  // Reliable exit auto-save for Incremental mode
-  window.addEventListener('pagehide', () => persistArcadeIfNeeded('退页'));
-  window.addEventListener('beforeunload', () => persistArcadeIfNeeded('退页'));
+  // Reliable exit auto-save (mobile visibilitychange + pagehide + beforeunload)
+  const flushOnExit = () => {
+    if (world.mode === 'arcade') persistArcadeIfNeeded('退页');
+    flushArchiveIfDirty();
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushOnExit();
+  });
+  window.addEventListener('pagehide', flushOnExit);
+  window.addEventListener('beforeunload', flushOnExit);
 
   const onResize = () => {
     syncMobileAttr();
@@ -2756,14 +3044,15 @@ function bootstrap(): void {
   // ---- Main Fixed-60Hz Loop ----
   let lastNow = performance.now();
   let accumulator = 0;
+  let hasPublishedSnapshot = false;
 
   function frame(now: number): void {
     const rawDt = Math.min(0.1, Math.max(0, (now - lastNow) / 1000));
     lastNow = now;
+    let steps = 0;
 
     if (!world.paused) {
       accumulator += rawDt * (world.mode === 'sandbox' ? timeScale : 1.0);
-      let steps = 0;
       const maxCatchup = 4;
       while (accumulator >= FIXED_DT && steps < maxCatchup) {
         const humanInput = input.sample();
@@ -2775,7 +3064,13 @@ function bootstrap(): void {
       if (steps === maxCatchup) accumulator = 0;
     }
 
-    world.publishSnapshot(snapshot);
+    const shouldPublish = !hasPublishedSnapshot || steps > 0 || world.paused;
+    if (shouldPublish) {
+      world.publishSnapshot(snapshot);
+      hasPublishedSnapshot = true;
+    } else {
+      snapshot.cues.length = 0;
+    }
     if (snapshot.avatar.overdriveActive && !prevOverdriveActive && world.mode !== 'touhou') {
       showPlayerOverdriveCutin();
     }
@@ -2790,19 +3085,31 @@ function bootstrap(): void {
       activeBossDefId === 'enemy.boss_hidden_sugar_bao' ||
       activeBossDefId === 'enemy.boss_hidden_derp_dragon';
     audio.setState(world.paused, snapshot.majorEncounterActive, snapshot.tierLevel, extraBgmActive);
-    audio.ingestCues(snapshot.cues);
-    renderer.render(snapshot, rawDt * (world.mode === 'sandbox' ? timeScale : 1.0));
-    floatText.ingestCues(snapshot.cues);
-    floatText.render(renderer.viewport, rawDt * (world.mode === 'sandbox' ? timeScale : 1.0));
+    const renderDt = world.paused ? 0 : rawDt * (world.mode === 'sandbox' ? timeScale : 1.0);
+    if (snapshot.cues.length > 0) {
+      audio.ingestCues(snapshot.cues);
+      floatText.ingestCues(snapshot.cues);
+    }
+    renderer.render(snapshot, renderDt);
+    floatText.render(renderer.viewport, renderDt);
 
     if (now - lastHudSyncMs >= 100) {
       lastHudSyncMs = now;
-      updateHud(world.getHudTelemetry());
-      if (world.mode === 'arcade' && !world.paused) {
-        if (world.depth > lastSavedDepth) {
-          persistArcadeIfNeeded('破层');
-        } else if (now - lastAutoSaveMs >= 15000) {
-          persistArcadeIfNeeded('定时');
+      const hudTel = world.getHudTelemetry();
+      updateHud(hudTel);
+      if (world.mode === 'arcade' && arcadeSessionActive && !world.paused) {
+        if (autoPilotEnabled && startOverlay.classList.contains('hidden')) {
+          incrementalRunUsedAi = true;
+        }
+        // Save synchronously ONLY on 50-layer milestone crossings; otherwise >=5 min idle fallback
+        if (world.depth >= 50 && Math.floor(world.depth / 50) > Math.floor(lastSavedDepth / 50)) {
+          recordCurrentIncrementalClear(hudTel);
+          persistArcadeIfNeeded('里程碑', true);
+        } else if (
+          now - lastAutoSaveMs >= INCREMENTAL_AUTO_SAVE_MS &&
+          (world.depth !== lastSavedDepth || world.totalKills !== lastSavedKills)
+        ) {
+          scheduleIdleIncrementalSave();
         }
       }
     }

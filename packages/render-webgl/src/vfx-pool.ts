@@ -142,6 +142,7 @@ export class VfxPool {
   stepAndPack(dt: number, out: InstanceLayerBuffer): void {
     let count = 0;
     const data = out.data;
+    const drag = dt > 0 ? Math.pow(0.94, dt * 60) : 1;
     for (let i = 0; i < this.capacity; i++) {
       const p = this.items[i]!;
       if (!p.alive) continue;
@@ -152,8 +153,8 @@ export class VfxPool {
       }
       p.x += p.vx * dt;
       p.y += p.vy * dt;
-      p.vx *= 0.94;
-      p.vy *= 0.94;
+      p.vx *= drag;
+      p.vy *= drag;
       p.size = Math.max(1, p.size + p.growSpeed * dt);
       p.angle += p.angVel * dt;
 

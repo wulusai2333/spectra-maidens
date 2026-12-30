@@ -51,10 +51,23 @@ export interface BeamCombatHost {
 }
 
 // Reusable scratch buffers to keep zero GC allocations during massive Prism/Tesla webs
-const visitedRows = new Uint8Array(2048);
+let visitedRows = new Uint8Array(2048);
 const candidateRows = new Int32Array(256);
 const candidateDists = new Float64Array(256);
+const bfsQX = new Float64Array(64);
+const bfsQY = new Float64Array(64);
+const bfsQDepth = new Uint8Array(64);
+const bfsQMul = new Float32Array(64);
+const bfsLocalRows = new Int32Array(16);
+const bfsInitialRows = new Int32Array(16);
 const scratchDmg: BigNum = { m: 0, e: 0 };
+
+function resetVisitedRows(maxRow: number): void {
+  if (maxRow > visitedRows.length) {
+    visitedRows = new Uint8Array(Math.max(maxRow, visitedRows.length * 2));
+  }
+  visitedRows.fill(0, 0, maxRow);
+}
 
 // Distinct Warm Optical Prism Palette (Amber-Gold -> Ruby-Rose -> Amethyst -> Deep Orange)
 // Zero overlap with High-Voltage Arc's cold cobalt-blue lightning!
@@ -266,7 +279,7 @@ export function firePrismRefractWeapon(
   const cfg = resolveMergedPrismConfig(branches, branchMask);
   if (!cfg) return false;
 
-  visitedRows.fill(0, 0, host.enemies.pool.maxRow);
+  resetVisitedRows(host.enemies.pool.maxRow);
   const primaryCount = findNearestUnvisitedEnemies(host.enemies, originX, originY, 1400, 1);
   if (primaryCount === 0) return false;
 
@@ -408,28 +421,24 @@ export function firePrismRefractWeapon(
     host.spawnCrystalOnKill(px, py, dmgM, dmgE, sourceWeaponIdx);
   }
 
-  // BFS-style bounded cascade queue (depth 1 -> 2 -> 3) with zero allocations
-  const qX = new Float64Array(64);
-  const qY = new Float64Array(64);
-  const qDepth = new Uint8Array(64);
-  const qMul = new Float32Array(64);
+  // BFS-style bounded cascade queue (depth 1 -> 2 -> 3) using module-level scratch TypedArrays (zero allocations)
   let qHead = 0;
   let qTail = 0;
 
-  qX[qTail] = px;
-  qY[qTail] = py;
-  qDepth[qTail] = 0;
-  qMul[qTail] = powerMul;
+  bfsQX[qTail] = px;
+  bfsQY[qTail] = py;
+  bfsQDepth[qTail] = 0;
+  bfsQMul[qTail] = powerMul;
   qTail++;
 
   let totalSplitsEmitted = 0;
   const maxTotalSplits = 42;
 
   while (qHead < qTail && totalSplitsEmitted < maxTotalSplits) {
-    const sx = qX[qHead]!;
-    const sy = qY[qHead]!;
-    const depth = qDepth[qHead]!;
-    const curMul = qMul[qHead]!;
+    const sx = bfsQX[qHead]!;
+    const sy = bfsQY[qHead]!;
+    const depth = bfsQDepth[qHead]!;
+    const curMul = bfsQMul[qHead]!;
     qHead++;
 
     if (depth >= maxDepth) continue;
@@ -439,10 +448,9 @@ export function firePrismRefractWeapon(
 
     // Collect targets first so recursive queries don't clobber scratch arrays
     const localCount = Math.min(found, 10);
-    const localRows = new Int32Array(localCount);
     for (let i = 0; i < localCount; i++) {
-      localRows[i] = candidateRows[i]!;
-      visitedRows[localRows[i]!] = 1;
+      bfsLocalRows[i] = candidateRows[i]!;
+      visitedRows[bfsLocalRows[i]!] = 1;
     }
 
     const rimColor = cfg.rainbowShift
@@ -454,7 +462,7 @@ export function firePrismRefractWeapon(
 
     for (let i = 0; i < localCount; i++) {
       if (totalSplitsEmitted >= maxTotalSplits) break;
-      const tr = localRows[i]!;
+      const tr = bfsLocalRows[i]!;
       const tx = host.enemies.x[tr]!;
       const ty = host.enemies.y[tr]!;
 
@@ -494,10 +502,10 @@ export function firePrismRefractWeapon(
       totalSplitsEmitted++;
 
       if (qTail < 64 && nextDepth < maxDepth) {
-        qX[qTail] = tx;
-        qY[qTail] = ty;
-        qDepth[qTail] = nextDepth;
-        qMul[qTail] = nextMul;
+        bfsQX[qTail] = tx;
+        bfsQY[qTail] = ty;
+        bfsQDepth[qTail] = nextDepth;
+        bfsQMul[qTail] = nextMul;
         qTail++;
       }
     }
@@ -540,7 +548,7 @@ export function firePrismRefractWeapon(
   // SUPER RESONANCE: 「棱镜天幕」 — Sweeping Horizontal Cross-Canopy Prism Laser Grid!
   if (host.prismCanopySynergyActive) {
     const leftX = Math.max(24, px - 420);
-    const rightX = Math.min(876, px + 420);
+    const rightX = Math.min(ARENA_WIDTH - 24, px + 420);
     const canopyW = Math.max(4.5, cfg.branchWidth * 0.9);
     host.spawnBeamRow(
       BEAM_REFRACT,
@@ -565,7 +573,7 @@ export function firePrismRefractWeapon(
       leftX,
       Math.max(60, py - 48),
       rightX,
-      Math.min(1260, py + 48),
+      Math.min(ARENA_HEIGHT - 20, py + 48),
       canopyW * 0.78,
       8,
       PRISM_CORE_COLOR,
@@ -611,7 +619,7 @@ export function fireTeslaArcWeapon(
   const cfg = resolveMergedTeslaConfig(branches, branchMask);
   if (!cfg) return false;
 
-  visitedRows.fill(0, 0, host.enemies.pool.maxRow);
+  resetVisitedRows(host.enemies.pool.maxRow);
   const firstTargets = cfg.skyThunder ? Math.min(5, 2 + Math.floor(weaponLevel / 6)) : 1;
   const primaryFound = findNearestUnvisitedEnemies(host.enemies, originX, originY, 1300, firstTargets);
   if (primaryFound === 0) return false;
@@ -641,21 +649,17 @@ export function fireTeslaArcWeapon(
     pitchScale: 0.95 + (host.rng.next() * 0.14),
   });
 
-  const qX = new Float64Array(64);
-  const qY = new Float64Array(64);
-  const qDepth = new Uint8Array(64);
-  const qMul = new Float32Array(64);
   let qHead = 0;
   let qTail = 0;
 
-  const initialRows = new Int32Array(primaryFound);
-  for (let i = 0; i < primaryFound; i++) {
-    initialRows[i] = candidateRows[i]!;
-    visitedRows[initialRows[i]!] = 1;
+  const initCount = Math.min(primaryFound, bfsInitialRows.length);
+  for (let i = 0; i < initCount; i++) {
+    bfsInitialRows[i] = candidateRows[i]!;
+    visitedRows[bfsInitialRows[i]!] = 1;
   }
 
-  for (let i = 0; i < primaryFound; i++) {
-    const row = initialRows[i]!;
+  for (let i = 0; i < initCount; i++) {
+    const row = bfsInitialRows[i]!;
     const tx = host.enemies.x[row]!;
     const ty = host.enemies.y[row]!;
     const sx = cfg.skyThunder ? Math.max(12, Math.min(ARENA_WIDTH - 12, tx + host.rng.range(-45, 45))) : originX;
@@ -703,10 +707,10 @@ export function fireTeslaArcWeapon(
     }
 
     if (qTail < 64) {
-      qX[qTail] = tx;
-      qY[qTail] = ty;
-      qDepth[qTail] = 0;
-      qMul[qTail] = 1.0;
+      bfsQX[qTail] = tx;
+      bfsQY[qTail] = ty;
+      bfsQDepth[qTail] = 0;
+      bfsQMul[qTail] = 1.0;
       qTail++;
     }
   }
@@ -744,10 +748,10 @@ export function fireTeslaArcWeapon(
       prevCoilX = cx;
       prevCoilY = cy;
       if (qTail < 64) {
-        qX[qTail] = cx;
-        qY[qTail] = cy;
-        qDepth[qTail] = 0;
-        qMul[qTail] = 0.85;
+        bfsQX[qTail] = cx;
+        bfsQY[qTail] = cy;
+        bfsQDepth[qTail] = 0;
+        bfsQMul[qTail] = 0.85;
         qTail++;
       }
     }
@@ -758,10 +762,10 @@ export function fireTeslaArcWeapon(
   const maxBolts = 44;
 
   while (qHead < qTail && boltsEmitted < maxBolts) {
-    const sx = qX[qHead]!;
-    const sy = qY[qHead]!;
-    const depth = qDepth[qHead]!;
-    const curMul = qMul[qHead]!;
+    const sx = bfsQX[qHead]!;
+    const sy = bfsQY[qHead]!;
+    const depth = bfsQDepth[qHead]!;
+    const curMul = bfsQMul[qHead]!;
     qHead++;
 
     if (depth >= maxDepth) continue;
@@ -769,10 +773,9 @@ export function fireTeslaArcWeapon(
     const found = findNearestUnvisitedEnemies(host.enemies, sx, sy, cfg.jumpRange, branchPerNode);
 
     const localCount = Math.min(found, 8);
-    const localRows = new Int32Array(localCount);
     for (let i = 0; i < localCount; i++) {
-      localRows[i] = candidateRows[i]!;
-      visitedRows[localRows[i]!] = 1;
+      bfsLocalRows[i] = candidateRows[i]!;
+      visitedRows[bfsLocalRows[i]!] = 1;
     }
 
     const nextMul = curMul * cfg.damageFalloff;
@@ -781,7 +784,7 @@ export function fireTeslaArcWeapon(
 
     for (let i = 0; i < localCount; i++) {
       if (boltsEmitted >= maxBolts) break;
-      const tr = localRows[i]!;
+      const tr = bfsLocalRows[i]!;
       const tx = host.enemies.x[tr]!;
       const ty = host.enemies.y[tr]!;
 
@@ -842,10 +845,10 @@ export function fireTeslaArcWeapon(
       }
 
       if (qTail < 64 && nextDepth < maxDepth) {
-        qX[qTail] = tx;
-        qY[qTail] = ty;
-        qDepth[qTail] = nextDepth;
-        qMul[qTail] = nextMul;
+        bfsQX[qTail] = tx;
+        bfsQY[qTail] = ty;
+        bfsQDepth[qTail] = nextDepth;
+        bfsQMul[qTail] = nextMul;
         qTail++;
       }
     }

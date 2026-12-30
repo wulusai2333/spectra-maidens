@@ -393,6 +393,12 @@
             </div>
             <div id="touhou-record-grid" class="touhou-record-grid"></div>
 
+            <div class="dps-section-title">东方手动通关榜 Top-10（+ AI 观战最高分单槽位）</div>
+            <div id="touhou-top-list" class="hof-list"></div>
+
+            <div class="dps-section-title">增量模式 · Top-10 构筑纪念碑</div>
+            <div id="incremental-top-list" class="hof-list"></div>
+
             <div class="dps-section-title">东方符卡收集册（<span id="lbl-spell-book-count">0/18</span><span id="lbl-spell-book-hint"> · 点击可直达实验室单练</span>）</div>
             <div id="spell-archive-grid" class="spell-archive-grid"></div>
 
@@ -580,8 +586,12 @@
               <input id="rng-sfx-vol" type="range" min="0" max="100" value="44" />
             </div>
             <div class="quick-row" style="margin-top:8px;">
+              <button id="btn-export-save" class="mini-btn">📋 导出存档码</button>
+              <button id="btn-import-save" class="mini-btn">📥 导入存档码</button>
+              <button id="btn-restore-backup" class="mini-btn">↩ 恢复备份</button>
               <button id="btn-clear-save" class="mini-btn" style="color:#fda4af;border-color:rgba(244,63,94,0.4);">🗑 清除增量存档</button>
             </div>
+            <p class="save-hint">战斗中零磁盘写入，仅在打完 Boss / 里程碑 / 重构 / 退页及 5 分钟空闲时自动存档。清理缓存或 iOS 长期未访问可能丢失本地数据，重要通关建议复制存档码留底。</p>
           </div>
         </div>
       </div>

@@ -6,7 +6,9 @@ import {
   BEAM_PULSE_RING,
   BEAM_REFRACT,
   bigAdd,
+  bigFromNumber,
   bigMulScalar,
+  bigRatio01,
   BoundedRing,
   RngBank,
   type BigNum,
@@ -45,6 +47,69 @@ import {
   type TouhouRuntimeState,
 } from './touhou-mode';
 import type { CharacterCombatDef, GameMode } from './types';
+
+const touhouHpScratch: BigNum = { m: 0, e: 0 };
+
+interface TouhouBulletIds {
+  readonly orb: number;
+  readonly sq: number;
+  readonly curve: number;
+  readonly lance: number;
+  readonly kunai: number;
+  readonly star: number;
+  readonly rosette: number;
+  readonly petal: number;
+  readonly bounceOrb: number;
+  readonly bounceKunai: number;
+  readonly pauseAim: number;
+  readonly pauseTurn: number;
+  readonly curvePetal: number;
+}
+
+const touhouBulletIdCache = new WeakMap<CompiledCatalog, TouhouBulletIds>();
+
+function getTouhouBulletIds(catalog: CompiledCatalog): TouhouBulletIds {
+  let cached = touhouBulletIdCache.get(catalog);
+  if (cached) return cached;
+  const orb = catalog.bulletById.get('bullet.enemy_red_orb') ?? 0;
+  const sq = catalog.bulletById.get('bullet.enemy_orange_sq') ?? orb;
+  const curve = catalog.bulletById.get('bullet.enemy_violet_curve') ?? orb;
+  const lance = catalog.bulletById.get('bullet.enemy_sniper_lance') ?? orb;
+  const kunai = catalog.bulletById.get('bullet.enemy_boss_kunai') ?? sq;
+  const star = catalog.bulletById.get('bullet.enemy_boss_star') ?? orb;
+  const rosette = catalog.bulletById.get('bullet.enemy_boss_rosette') ?? sq;
+  const petal = catalog.bulletById.get('bullet.enemy_boss_petal') ?? curve;
+  cached = {
+    orb,
+    sq,
+    curve,
+    lance,
+    kunai,
+    star,
+    rosette,
+    petal,
+    bounceOrb: catalog.bulletById.get('bullet.enemy_boss_bounce_orb') ?? star,
+    bounceKunai: catalog.bulletById.get('bullet.enemy_boss_bounce_kunai') ?? kunai,
+    pauseAim: catalog.bulletById.get('bullet.enemy_boss_pause_reaim') ?? kunai,
+    pauseTurn: catalog.bulletById.get('bullet.enemy_boss_pause_turn') ?? rosette,
+    curvePetal: catalog.bulletById.get('bullet.enemy_boss_curve_petal') ?? petal,
+  };
+  touhouBulletIdCache.set(catalog, cached);
+  return cached;
+}
+
+function emitTouhouRing(host: TouhouDirectorHost, bIdx: number, x: number, y: number, n: number, rot: number, spd: number, col: number): void {
+  for (let i = 0; i < n; i++) {
+    host.spawnEnemyBullet(bIdx, x, y, rot + (i / n) * Math.PI * 2, spd, true, col);
+  }
+}
+
+function emitTouhouFan(host: TouhouDirectorHost, bIdx: number, x: number, y: number, centerAng: number, n: number, stepRad: number, spd: number, col: number): void {
+  for (let i = 0; i < n; i++) {
+    const off = (i - (n - 1) * 0.5) * stepRad;
+    host.spawnEnemyBullet(bIdx, x, y, centerAng + off, spd, true, col);
+  }
+}
 
 export interface TouhouDirectorHost {
   readonly catalog: CompiledCatalog;
@@ -399,6 +464,7 @@ export function executeTouhouMissForWorld(host: TouhouDirectorHost): void {
       th.respawnFlyTicks = TOUHOU_RESPAWN_FLY_TICKS;
       host.invulnTicks = TOUHOU_RESPAWN_FLY_TICKS + TOUHOU_RESPAWN_INVULN_TICKS;
     } else {
+      th.preGameOverPhase = th.stagePhase;
       th.stagePhase = 'game_over';
     }
     return;
@@ -651,10 +717,11 @@ function spawnTouhouWaveForWorld(host: TouhouDirectorHost, stage: BossStageScrip
     const row = host.spawnEnemyByIndex(defIdx, sx, sy, false, sx, 210 + (i % 2) * 75, 0);
     if (row >= 0) {
       const hp = hpBase * (eId === 'enemy.orbital_warden' ? 1.45 : 1.0);
-      host.enemies.hpM[row] = hp;
-      host.enemies.hpE[row] = 0;
-      host.enemies.maxHpM[row] = hp;
-      host.enemies.maxHpE[row] = 0;
+      bigFromNumber(hp, touhouHpScratch);
+      host.enemies.hpM[row] = touhouHpScratch.m;
+      host.enemies.hpE[row] = touhouHpScratch.e;
+      host.enemies.maxHpM[row] = touhouHpScratch.m;
+      host.enemies.maxHpE[row] = touhouHpScratch.e;
       host.enemies.shieldM[row] = 0;
       host.enemies.maxShieldM[row] = 0;
       // Assign Q-tier faction character sprite (54-sprite ecology!)
@@ -684,10 +751,11 @@ function spawnTouhouMidbossForWorld(host: TouhouDirectorHost, stage: BossStageSc
   const row = host.spawnEnemyByIndex(defIdx, ARENA_WIDTH * 0.5, -50, true, ARENA_WIDTH * 0.5, 240, 0);
   if (row >= 0) {
     const scaledHp = Math.round(stage.midboss.hp * diff.bossHpMul);
-    host.enemies.hpM[row] = scaledHp;
-    host.enemies.hpE[row] = 0;
-    host.enemies.maxHpM[row] = scaledHp;
-    host.enemies.maxHpE[row] = 0;
+    bigFromNumber(scaledHp, touhouHpScratch);
+    host.enemies.hpM[row] = touhouHpScratch.m;
+    host.enemies.hpE[row] = touhouHpScratch.e;
+    host.enemies.maxHpM[row] = touhouHpScratch.m;
+    host.enemies.maxHpE[row] = touhouHpScratch.e;
     host.enemies.shieldM[row] = 0;
     host.enemies.maxShieldM[row] = 0;
     host.enemies.bossPhase[row] = 0;
@@ -748,10 +816,11 @@ function applyTouhouBossPhaseDefForWorld(
   host.touhou.bossPhaseTimerTicks = phase.durationSec * 60;
   host.touhou.spellMissedOrBombed = false;
 
-  host.enemies.hpM[row] = scaledHp;
-  host.enemies.hpE[row] = 0;
-  host.enemies.maxHpM[row] = scaledHp;
-  host.enemies.maxHpE[row] = 0;
+  bigFromNumber(scaledHp, touhouHpScratch);
+  host.enemies.hpM[row] = touhouHpScratch.m;
+  host.enemies.hpE[row] = touhouHpScratch.e;
+  host.enemies.maxHpM[row] = touhouHpScratch.m;
+  host.enemies.maxHpE[row] = touhouHpScratch.e;
   host.enemies.shieldM[row] = 0;
   host.enemies.maxShieldM[row] = 0;
   host.enemies.bossPhase[row] = phaseIndex;
@@ -937,10 +1006,11 @@ export function stepTouhouMidbossTickForWorld(host: TouhouDirectorHost, row: num
   const bx = host.enemies.x[row]!;
   const by = host.enemies.y[row]!;
   const aim = Math.atan2(host.playerY - by, host.playerX - bx);
-  const orbIdx = host.catalog.bulletById.get('bullet.enemy_red_orb') ?? 0;
-  const kunaiIdx = host.catalog.bulletById.get('bullet.enemy_boss_kunai') ?? orbIdx;
-  const petalIdx = host.catalog.bulletById.get('bullet.enemy_boss_petal') ?? orbIdx;
-  const pauseIdx = host.catalog.bulletById.get('bullet.enemy_boss_pause_reaim') ?? kunaiIdx;
+  const bIds = getTouhouBulletIds(host.catalog);
+  const orbIdx = bIds.orb;
+  const kunaiIdx = bIds.kunai;
+  const petalIdx = bIds.petal;
+  const pauseIdx = bIds.pauseAim;
   const colA = stage.midboss.primaryColor;
   const colB = stage.midboss.secondaryColor;
   const spd = (155 + stage.stageNumber * 12) * diff.speedMul;
@@ -1018,7 +1088,9 @@ export function stepTouhouBossTickForWorld(host: TouhouDirectorHost, row: number
   const diff = TOUHOU_DIFFICULTIES[host.touhou.difficulty];
   // Effective structural difficulty tier: 0=Easy, 1=Normal, 2=Hard, 3=Lunatic, 4=Extra (TAS-tier!)
   const tier = stage.isExtra ? 4 : diff.tierLevel;
-  const hpFrac = host.enemies.maxHpM[row]! > 0 ? host.enemies.hpM[row]! / host.enemies.maxHpM[row]! : 1;
+  const hpFrac = host.enemies.maxHpM[row]! > 0
+    ? bigRatio01(host.enemies.hpM[row]!, host.enemies.hpE[row]!, host.enemies.maxHpM[row]!, host.enemies.maxHpE[row]!)
+    : 1;
   const rage = (tier >= 3 || stage.isExtra) && phase.isSpellCard && hpFrac < (stage.isExtra ? 0.38 : 0.30);
 
   const dens = (stage.isExtra ? 2.15 : diff.densityMul) * (rage ? 1.18 : 1.0);
@@ -1032,19 +1104,10 @@ export function stepTouhouBossTickForWorld(host: TouhouDirectorHost, row: number
   const aim = Math.atan2(host.playerY - by, host.playerX - bx);
   const baseSpd = (172 + Math.min(6, stage.stageNumber) * 14) * spdMul;
 
-  const orb = host.catalog.bulletById.get('bullet.enemy_red_orb') ?? 0;
-  const sq = host.catalog.bulletById.get('bullet.enemy_orange_sq') ?? orb;
-  const curve = host.catalog.bulletById.get('bullet.enemy_violet_curve') ?? orb;
-  const lance = host.catalog.bulletById.get('bullet.enemy_sniper_lance') ?? orb;
-  const kunai = host.catalog.bulletById.get('bullet.enemy_boss_kunai') ?? sq;
-  const star = host.catalog.bulletById.get('bullet.enemy_boss_star') ?? orb;
-  const rosette = host.catalog.bulletById.get('bullet.enemy_boss_rosette') ?? sq;
-  const petal = host.catalog.bulletById.get('bullet.enemy_boss_petal') ?? curve;
-  const bounceOrb = host.catalog.bulletById.get('bullet.enemy_boss_bounce_orb') ?? star;
-  const bounceKunai = host.catalog.bulletById.get('bullet.enemy_boss_bounce_kunai') ?? kunai;
-  const pauseAim = host.catalog.bulletById.get('bullet.enemy_boss_pause_reaim') ?? kunai;
-  const pauseTurn = host.catalog.bulletById.get('bullet.enemy_boss_pause_turn') ?? rosette;
-  const curvePetal = host.catalog.bulletById.get('bullet.enemy_boss_curve_petal') ?? petal;
+  const {
+    orb, sq, curve, lance, kunai, star, rosette, petal,
+    bounceOrb, bounceKunai, pauseAim, pauseTurn, curvePetal,
+  } = getTouhouBulletIds(host.catalog);
 
   const colA = phase.primaryColor;
   const colB = phase.secondaryColor;
@@ -1052,17 +1115,10 @@ export function stepTouhouBossTickForWorld(host: TouhouDirectorHost, row: number
     const iv = Math.max(5, Math.round(baseTicks / rateMul));
     return (t + offset) % iv === 0;
   };
-  const emitRing = (bIdx: number, x: number, y: number, n: number, rot: number, spd: number, col: number) => {
-    for (let i = 0; i < n; i++) {
-      host.spawnEnemyBullet(bIdx, x, y, rot + (i / n) * Math.PI * 2, spd, true, col);
-    }
-  };
-  const emitFan = (bIdx: number, x: number, y: number, centerAng: number, n: number, stepRad: number, spd: number, col: number) => {
-    for (let i = 0; i < n; i++) {
-      const off = (i - (n - 1) * 0.5) * stepRad;
-      host.spawnEnemyBullet(bIdx, x, y, centerAng + off, spd, true, col);
-    }
-  };
+  const emitRing = (bIdx: number, x: number, y: number, n: number, rot: number, spd: number, col: number) =>
+    emitTouhouRing(host, bIdx, x, y, n, rot, spd, col);
+  const emitFan = (bIdx: number, x: number, y: number, centerAng: number, n: number, stepRad: number, spd: number, col: number) =>
+    emitTouhouFan(host, bIdx, x, y, centerAng, n, stepRad, spd, col);
 
   switch (phase.patternId) {
     // =========================================================================

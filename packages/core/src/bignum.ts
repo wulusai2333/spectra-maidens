@@ -41,6 +41,14 @@ export function bigNormalize(m: number, e: number, out: BigNum = { m: 0, e: 0 })
   }
   let exp = Math.trunc(e);
   if (absM >= 10 || absM < 1) {
+    // Pre-scale subnormal or extreme floats so pow10(shift) never underflows to 0 or overflows to Infinity
+    if (absM < 1e-300) {
+      absM *= 1e300;
+      exp -= 300;
+    } else if (absM > 1e300) {
+      absM *= 1e-300;
+      exp += 300;
+    }
     const shift = Math.floor(Math.log10(absM));
     absM /= pow10(shift);
     exp += shift;
@@ -158,12 +166,23 @@ export function formatBigNum(m: number, e: number): string {
   if (e < 4) {
     return `${sign}${Math.round(absM * pow10(e))}`;
   }
-  const group = Math.floor(e / 3);
+  let group = Math.floor(e / 3);
   if (group < SUFFIXES.length) {
     const rem = e - group * 3;
-    const val = absM * pow10(rem);
-    const digits = val >= 100 ? 0 : val >= 10 ? 1 : 2;
-    return `${sign}${val.toFixed(digits)}${SUFFIXES[group]}`;
+    let val = absM * pow10(rem);
+    let digits = val >= 100 ? 0 : val >= 10 ? 1 : 2;
+    let formatted = val.toFixed(digits);
+    if (Number(formatted) >= 1000) {
+      group += 1;
+      if (group < SUFFIXES.length) {
+        val = 1;
+        digits = 2;
+        formatted = val.toFixed(digits);
+      } else {
+        return `${sign}1.00e${group * 3}`;
+      }
+    }
+    return `${sign}${formatted}${SUFFIXES[group]}`;
   }
   return `${sign}${absM.toFixed(2)}e${e}`;
 }

@@ -938,6 +938,7 @@ export interface TouhouRuntimeState {
   difficulty: TouhouDifficulty;
   stageIndex: number; // 0..5 main, 6 = Extra
   stagePhase: TouhouStagePhase;
+  preGameOverPhase: TouhouStagePhase | null;
   stagePhaseTicks: number;
   lives: number; // total remaining lives (>= 1 while playing; spareLives = lives - 1)
   bombs: number;
@@ -989,6 +990,7 @@ export function createInitialTouhouState(difficulty: TouhouDifficulty): TouhouRu
     difficulty,
     stageIndex: 0,
     stagePhase: 'stage_intro',
+    preGameOverPhase: null,
     stagePhaseTicks: 0,
     lives: cfg.startLives,
     bombs: cfg.startBombs,

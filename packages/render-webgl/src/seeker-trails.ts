@@ -134,19 +134,23 @@ export class SeekerTrailBuffer {
       const ty = py - Math.sin(angle) * tailOffset;
 
       let best = -1;
-      let bestDist = tolerance + 1e-6;
+      let bestDist2 = (tolerance + 1e-6) * (tolerance + 1e-6);
       for (let t = 0; t < this.maxTracks; t++) {
         if (this.active[t] !== 1 || this.lastSeen[t] === frame) continue;
         if (age + 1e-4 < this.lastAge[t]!) continue;
         if (this.rimColor[t] !== rimHex) continue;
         const lx = this.lastX[t]!;
         const ly = this.lastY[t]!;
-        const stay = Math.hypot(tx - lx, ty - ly);
-        const move = Math.hypot(tx - (lx + this.lastVx[t]! * dt), ty - (ly + this.lastVy[t]! * dt));
-        const dist = stay < move ? stay : move;
-        if (dist <= bestDist) {
+        const dxStay = tx - lx;
+        const dyStay = ty - ly;
+        const stay2 = dxStay * dxStay + dyStay * dyStay;
+        const dxMove = tx - (lx + this.lastVx[t]! * dt);
+        const dyMove = ty - (ly + this.lastVy[t]! * dt);
+        const move2 = dxMove * dxMove + dyMove * dyMove;
+        const dist2 = stay2 < move2 ? stay2 : move2;
+        if (dist2 <= bestDist2) {
           best = t;
-          bestDist = dist;
+          bestDist2 = dist2;
         }
       }
 

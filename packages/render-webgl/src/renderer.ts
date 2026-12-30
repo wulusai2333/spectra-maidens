@@ -110,24 +110,27 @@ const MAX_TRAIL_SAMPLES = 12;
 export class WebGLDanmakuRenderer {
   readonly canvas: HTMLCanvasElement;
   private readonly gl: WebGL2RenderingContext;
-  private readonly bgProg: WebGLProgram;
-  private readonly sdfProg: WebGLProgram;
-  private readonly beamProg: WebGLProgram;
-  private readonly spriteProg: WebGLProgram;
+  private bgProg!: WebGLProgram;
+  private sdfProg!: WebGLProgram;
+  private beamProg!: WebGLProgram;
+  private spriteProg!: WebGLProgram;
 
-  private readonly emptyVao: WebGLVertexArrayObject;
-  private readonly sdfVao: WebGLVertexArrayObject;
-  private readonly sdfQuadBuf: WebGLBuffer;
-  private readonly sdfInstanceBuf: WebGLBuffer;
-  private readonly beamVao: WebGLVertexArrayObject;
-  private readonly beamVertexBuf: WebGLBuffer;
-  private readonly spriteVao: WebGLVertexArrayObject;
-  private readonly spriteQuadBuf: WebGLBuffer;
+  private emptyVao!: WebGLVertexArrayObject;
+  private sdfVao!: WebGLVertexArrayObject;
+  private sdfQuadBuf!: WebGLBuffer;
+  private sdfInstanceBuf!: WebGLBuffer;
+  private beamVao!: WebGLVertexArrayObject;
+  private beamVertexBuf!: WebGLBuffer;
+  private spriteVao!: WebGLVertexArrayObject;
+  private spriteQuadBuf!: WebGLBuffer;
   private contextLost = false;
+  private disposed = false;
   private readonly spriteTextures = new Map<number, { tex: WebGLTexture; aspect: number }>();
+  private readonly spriteTextureSources = new Map<number, { url: string; pixelArt?: boolean }>();
   private readonly spriteLoadGen = new Map<number, number>();
   private readonly slotMetricsOverrides = new Map<number, Partial<RigBaseMetrics>>();
   private readonly rigAtlasTextures = new Map<number, { tex: WebGLTexture; width: number; height: number }>();
+  private readonly rigAtlasSources = new Map<number, string>();
   private readonly rigDefs = new Map<number, RigDefinition>();
   private rigManifest: RigManifest | null = null;
   private readonly rigPool = new RigRuntimePool();
@@ -160,10 +163,12 @@ export class WebGLDanmakuRenderer {
   qualityTier: 'low' | 'medium' | 'high' = 'high';
 
   // Cached uniform locations
-  private readonly bgU: Record<string, WebGLUniformLocation | null>;
-  private readonly sdfU: Record<string, WebGLUniformLocation | null>;
-  private readonly beamU: Record<string, WebGLUniformLocation | null>;
-  private readonly spriteU: Record<string, WebGLUniformLocation | null>;
+  private bgU!: Record<string, WebGLUniformLocation | null>;
+  private sdfU!: Record<string, WebGLUniformLocation | null>;
+  private beamU!: Record<string, WebGLUniformLocation | null>;
+  private spriteU!: Record<string, WebGLUniformLocation | null>;
+  private readonly onContextLost: (e: Event) => void;
+  private readonly onContextRestored: () => void;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -183,7 +188,23 @@ export class WebGLDanmakuRenderer {
       canvas.getContext('webgl2');
     if (!gl) throw new Error('WebGL2 is required to render this game.');
     this.gl = gl;
+    this.initGlResources();
 
+    this.onContextLost = (e: Event) => {
+      e.preventDefault();
+      this.contextLost = true;
+    };
+    this.onContextRestored = () => {
+      this.handleContextRestored();
+    };
+    this.canvas.addEventListener('webglcontextlost', this.onContextLost);
+    this.canvas.addEventListener('webglcontextrestored', this.onContextRestored);
+    this.viewport = computeViewport(window.innerWidth, window.innerHeight, window.devicePixelRatio);
+    this.resize(window.innerWidth, window.innerHeight, window.devicePixelRatio);
+  }
+
+  private initGlResources(): void {
+    const gl = this.gl;
     this.bgProg = linkProgram(gl, BG_VERT, BG_FRAG);
     this.sdfProg = linkProgram(gl, SDF_VERT, SDF_FRAG);
     this.beamProg = linkProgram(gl, BEAM_VERT, BEAM_FRAG);
@@ -284,15 +305,25 @@ export class WebGLDanmakuRenderer {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
     gl.bindVertexArray(null);
-    this.canvas.addEventListener('webglcontextlost', (e) => {
-      e.preventDefault();
-      this.contextLost = true;
-    });
-    this.canvas.addEventListener('webglcontextrestored', () => {
+  }
+
+  private handleContextRestored(): void {
+    try {
+      // Old WebGLTexture handles belong to the lost context; discard references and re-upload.
+      this.spriteTextures.clear();
+      this.rigAtlasTextures.clear();
+      this.initGlResources();
+      this.resize(this.viewport.cssWidth, this.viewport.cssHeight, this.viewport.dpr);
       this.contextLost = false;
-    });
-    this.viewport = computeViewport(window.innerWidth, window.innerHeight, window.devicePixelRatio);
-    this.resize(window.innerWidth, window.innerHeight, window.devicePixelRatio);
+      for (const [slotId, src] of this.spriteTextureSources.entries()) {
+        void this.loadSpriteTexture(slotId, src.url, src.pixelArt);
+      }
+      for (const [slotId, url] of this.rigAtlasSources.entries()) {
+        void this.loadRigAtlasTexture(slotId, url);
+      }
+    } catch {
+      this.contextLost = true;
+    }
   }
 
   resize(cssWidth: number, cssHeight: number, dpr = window.devicePixelRatio): ViewportMetrics {
@@ -318,6 +349,7 @@ export class WebGLDanmakuRenderer {
   }
 
   private uploadImageTexture(img: HTMLImageElement, forcePixelArt?: boolean): WebGLTexture | null {
+    if (this.contextLost || this.disposed) return null;
     const gl = this.gl;
     const tex = gl.createTexture();
     if (!tex) return null;
@@ -347,6 +379,7 @@ export class WebGLDanmakuRenderer {
    * Graceful fallback: until loaded (or if missing), the slot renders via procedural SDF.
    */
   loadSpriteTexture(slotId: number, url: string, pixelArt?: boolean, timeoutMs = 12000): Promise<boolean> {
+    this.spriteTextureSources.set(slotId, { url, pixelArt });
     const gen = (this.spriteLoadGen.get(slotId) ?? 0) + 1;
     this.spriteLoadGen.set(slotId, gen);
     return new Promise((resolve) => {
@@ -434,6 +467,7 @@ export class WebGLDanmakuRenderer {
    * Graceful fallback: if missing or 404, the slot seamlessly falls back to `fallbackTexture` or SDF.
    */
   loadRigAtlasTexture(slotId: number, url: string): Promise<boolean> {
+    this.rigAtlasSources.set(slotId, url);
     return new Promise((resolve) => {
       const img = new Image();
       img.crossOrigin = 'anonymous';
@@ -603,11 +637,8 @@ export class WebGLDanmakuRenderer {
     this.buildAndDrawBeams(snap, shakeX, shakeY);
 
     // ---- L5: Player Astral Danmaku (Premultiplied Normal Blend — Crisp Symmetrical Jewels, Restrained Bloom!) ----
+    // Note: sdfProg frame uniforms (uResolution/uArenaOffset/uScale/uShake) persist across useProgram switches.
     gl.useProgram(this.sdfProg);
-    gl.uniform2f(this.sdfU.uResolution!, vp.cssWidth, vp.cssHeight);
-    gl.uniform2f(this.sdfU.uArenaOffset!, vp.arenaOffsetX, vp.arenaOffsetY);
-    gl.uniform1f(this.sdfU.uScale!, vp.scale);
-    gl.uniform2f(this.sdfU.uShake!, shakeX, shakeY);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
     const pbCount = snap.alliedProjectiles.count;
@@ -635,20 +666,12 @@ export class WebGLDanmakuRenderer {
     // ---- L5.5: Shared Pickups & Top Point-of-Collection (PoC) Line ----
     if (snap.pickups && snap.pickups.count > 0) {
       gl.useProgram(this.sdfProg);
-      gl.uniform2f(this.sdfU.uResolution!, vp.cssWidth, vp.cssHeight);
-      gl.uniform2f(this.sdfU.uArenaOffset!, vp.arenaOffsetX, vp.arenaOffsetY);
-      gl.uniform1f(this.sdfU.uScale!, vp.scale);
-      gl.uniform2f(this.sdfU.uShake!, shakeX, shakeY);
       gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
       this.drawSdfLayer(snap.pickups, 1.0, false);
     }
 
     // ---- L6: Combat VFX Particles & Shock Rings (Direct Screen Blend, scaled by fxIntensity) ----
     gl.useProgram(this.sdfProg);
-    gl.uniform2f(this.sdfU.uResolution!, vp.cssWidth, vp.cssHeight);
-    gl.uniform2f(this.sdfU.uArenaOffset!, vp.arenaOffsetX, vp.arenaOffsetY);
-    gl.uniform1f(this.sdfU.uScale!, vp.scale);
-    gl.uniform2f(this.sdfU.uShake!, shakeX, shakeY);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR);
     const fx = Math.max(0.25, Math.min(1.0, this.fxIntensity));
     const fxNorm = (fx - 0.25) / 0.75;
@@ -662,10 +685,6 @@ export class WebGLDanmakuRenderer {
       if (hasUnitSprites) {
         this.drawUnitSprites(snap, 0, Math.min(0.92, this.enemyVisibility + 0.22), shakeX, shakeY, false);
         gl.useProgram(this.sdfProg);
-        gl.uniform2f(this.sdfU.uResolution!, vp.cssWidth, vp.cssHeight);
-        gl.uniform2f(this.sdfU.uArenaOffset!, vp.arenaOffsetX, vp.arenaOffsetY);
-        gl.uniform1f(this.sdfU.uScale!, vp.scale);
-        gl.uniform2f(this.sdfU.uShake!, shakeX, shakeY);
       }
     }
 
@@ -708,7 +727,8 @@ export class WebGLDanmakuRenderer {
     gl.bindVertexArray(this.sdfVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.sdfInstanceBuf);
     const view = layer.data.subarray(0, layer.count * INSTANCE_STRIDE);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, view);
+    // Orphan previous buffer storage per layer to avoid implicit GPU pipeline stalls
+    gl.bufferData(gl.ARRAY_BUFFER, view, gl.DYNAMIC_DRAW);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, layer.count);
   }
 
@@ -823,7 +843,7 @@ export class WebGLDanmakuRenderer {
 
     gl.bindVertexArray(this.beamVao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.beamVertexBuf);
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.beamVerts.subarray(0, this.beamFloatCursor));
+    gl.bufferData(gl.ARRAY_BUFFER, this.beamVerts.subarray(0, this.beamFloatCursor), gl.DYNAMIC_DRAW);
     const vertCount = this.beamFloatCursor / BEAM_VERTEX_FLOATS;
     gl.drawArrays(gl.TRIANGLES, 0, vertCount);
     gl.disable(gl.SCISSOR_TEST);
@@ -1830,6 +1850,9 @@ export class WebGLDanmakuRenderer {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.canvas.removeEventListener('webglcontextlost', this.onContextLost);
+    this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
     const gl = this.gl;
     gl.deleteProgram(this.bgProg);
     gl.deleteProgram(this.sdfProg);
@@ -1847,10 +1870,12 @@ export class WebGLDanmakuRenderer {
       gl.deleteTexture(entry.tex);
     }
     this.spriteTextures.clear();
+    this.spriteTextureSources.clear();
     for (const entry of this.rigAtlasTextures.values()) {
       gl.deleteTexture(entry.tex);
     }
     this.rigAtlasTextures.clear();
+    this.rigAtlasSources.clear();
     this.rigDefs.clear();
     this.slotMetricsOverrides.clear();
     this.spriteLoadGen.clear();

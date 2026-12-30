@@ -9,6 +9,7 @@ import {
   bigCompare,
   bigFromNumber,
   bigMulScalar,
+  bigNormalize,
   bigPowBase,
   bigRatio01,
   bigSub,
@@ -58,7 +59,18 @@ import {
   type PrestigeState,
   type PrestigeUpgradeKey,
 } from './prestige';
-import type { CompiledCatalog } from './registries';
+import {
+  ENEMY_TRAIT_AURA_HASTE,
+  ENEMY_TRAIT_BLINK_STEP,
+  ENEMY_TRAIT_BOSS_RITUALS,
+  ENEMY_TRAIT_KAMIKAZE_BURST,
+  ENEMY_TRAIT_ORBIT_GUARD,
+  ENEMY_TRAIT_PORTAL_SUMMON,
+  ENEMY_TRAIT_REFLECT_CYCLE,
+  ENEMY_TRAIT_SNIPER_TELEGRAPH,
+  ENEMY_TRAIT_SPLIT_ON_DEATH,
+  type CompiledCatalog,
+} from './registries';
 import { publishWorldSnapshot, shiftHexHue } from './snapshot-publisher';
 import {
   ANCHOR_MAGIC_SIGIL,
@@ -248,13 +260,6 @@ export class GameWorld {
   private signatureDmgE = 0;
   private lastSignatureCdTicks = 16;
   private lastSignatureOverflowMul = 1.0;
-
-  // Dual-layer AFK-viable defense (HP + Auto-Regen Shield)
-  hp = 100;
-  maxHp = 100;
-  shield = 100;
-  maxShield = 100;
-  shieldRegenDelay = 0;
 
   // Graze & Overdrive Ritual + Return-Boomerang Resonance Buff
   grazeCount = 0;
@@ -479,8 +484,6 @@ export class GameWorld {
     this.playerX = ARENA_WIDTH * 0.5;
     this.playerY = ARENA_HEIGHT * 0.78;
     this.invulnTicks = 0;
-    this.hp = this.maxHp = 100;
-    this.shield = this.maxShield = 100;
     this.hitWarnCount = 0;
     this.ceasefireTicks = 0;
     this.purifyMagnetTicks = 0;
@@ -703,6 +706,7 @@ export class GameWorld {
     this.touhou.continued = true;
     this.touhou.continueCount++;
     this.touhou.score = 0;
+    this.touhou.scoreExtendIdx = 0;
     this.touhou.lives = cfg.startLives;
     this.touhou.bombs = cfg.startBombs;
     this.touhou.power = 4.0;
@@ -710,7 +714,20 @@ export class GameWorld {
     this.touhou.respawnFlyTicks = 0;
     this.invulnTicks = TOUHOU_RESPAWN_INVULN_TICKS;
     this.enemyBullets.pool.clear();
-    this.touhou.stagePhase = this.activeBossRow >= 0 ? 'boss' : (this.touhou.midbossRow >= 0 ? 'midboss' : 'wave_late');
+    const bMax = this.beams.pool.maxRow;
+    for (let b = 0; b < bMax; b++) {
+      if (this.beams.pool.alive[b] === 0) continue;
+      if ((this.beams.flags[b]! & BEAM_FLAG_HOSTILE_LETHAL) !== 0) {
+        this.beams.pool.freeRow(b);
+      }
+    }
+    const prevPhase = this.touhou.preGameOverPhase;
+    this.touhou.preGameOverPhase = null;
+    this.touhou.stagePhase = this.activeBossRow >= 0
+      ? 'boss'
+      : this.touhou.midbossRow >= 0
+        ? 'midboss'
+        : (prevPhase && prevPhase !== 'game_over' ? prevPhase : 'wave_late');
     this.spellBannerText = 'CONTINUE · 满火力再战！';
     this.spellBannerTicks = 120;
     return true;
@@ -1059,12 +1076,6 @@ export class GameWorld {
       this.unlockWeaponBranch(weaponId, branchIndex, false);
     });
     if (!picked) return false;
-    // Apply immediate defense boost if shield buff was picked
-    const defMul = this.evolution.getDefenseMultiplier();
-    this.maxShield = Math.round(100 * defMul + (this.level - 1) * 4);
-    this.maxHp = Math.round(100 * defMul + (this.level - 1) * 8);
-    this.shield = Math.min(this.maxShield, this.shield + this.maxShield * 0.35);
-    this.hp = Math.min(this.maxHp, this.hp + this.maxHp * 0.35);
     this.cues.push({
       kind: 'sfx.upgrade_chime',
       x: this.playerX,
@@ -1126,8 +1137,6 @@ export class GameWorld {
       totalKills: this.totalKills,
       milestoneBonusMult: this.milestoneBonusMult,
       momentumStreak: this.momentumStreak,
-      maxHp: this.maxHp,
-      maxShield: this.maxShield,
       farmCurrentDepth: this.farmCurrentDepth,
       grazeCount: this.grazeCount,
       overdriveEnergy: this.overdriveEnergy,
@@ -1173,30 +1182,29 @@ export class GameWorld {
     this.xp = Math.max(0, Number.isFinite(save.xp) ? save.xp : 0);
     this.xpNext = Math.max(20, Number.isFinite(save.xpNext) ? save.xpNext : 35);
     if (save.gp && Number.isFinite(save.gp.m) && Number.isFinite(save.gp.e)) {
-      this.gp.m = save.gp.m;
-      this.gp.e = Math.trunc(save.gp.e);
+      bigNormalize(Math.max(0, save.gp.m), Math.trunc(save.gp.e), this.gp);
     }
     this.totalKills = Math.max(0, Math.floor(save.totalKills || 0));
     this.milestoneBonusMult = Math.max(1, Number.isFinite(save.milestoneBonusMult) ? save.milestoneBonusMult : 1);
     this.momentumStreak = Math.max(0, Math.min(10, Math.floor(save.momentumStreak || 0)));
-    this.maxHp = Math.max(100, Number.isFinite(save.maxHp) ? save.maxHp : 100);
-    this.hp = this.maxHp;
-    this.maxShield = Math.max(100, Number.isFinite(save.maxShield) ? save.maxShield : 100);
-    this.shield = this.maxShield;
     this.farmCurrentDepth = !!save.farmCurrentDepth;
     if (Number.isFinite(save.grazeCount)) this.grazeCount = Math.max(0, Math.floor(save.grazeCount!));
     if (Number.isFinite(save.overdriveEnergy)) this.overdriveEnergy = Math.max(0, Math.min(100, save.overdriveEnergy!));
     if (save.prestige) {
+      const maxLvl = (key: import('./prestige').PrestigeUpgradeKey): number =>
+        PRESTIGE_UPGRADE_DEFS.find((d) => d.key === key)?.maxLevel ?? 0;
+      const clampUpg = (key: import('./prestige').PrestigeUpgradeKey, val: unknown): number =>
+        Math.max(0, Math.min(maxLvl(key), Math.floor(Number(val) || 0)));
       this.prestige = {
         shards: Math.max(0, Math.floor(save.prestige.shards || 0)),
         totalShardsEarned: Math.max(0, Math.floor(save.prestige.totalShardsEarned || 0)),
         rebirthCount: Math.max(0, Math.floor(save.prestige.rebirthCount || 0)),
         upgrades: {
-          gp_gain: Math.max(0, Math.floor(save.prestige.upgrades?.gp_gain || 0)),
-          start_level: Math.max(0, Math.floor(save.prestige.upgrades?.start_level || 0)),
-          hit_tolerance: Math.max(0, Math.floor(save.prestige.upgrades?.hit_tolerance || 0)),
-          collect_bonus: Math.max(0, Math.floor(save.prestige.upgrades?.collect_bonus || 0)),
-          ceasefire_recovery: Math.max(0, Math.floor(save.prestige.upgrades?.ceasefire_recovery || 0)),
+          gp_gain: clampUpg('gp_gain', save.prestige.upgrades?.gp_gain),
+          start_level: clampUpg('start_level', save.prestige.upgrades?.start_level),
+          hit_tolerance: clampUpg('hit_tolerance', save.prestige.upgrades?.hit_tolerance),
+          collect_bonus: clampUpg('collect_bonus', save.prestige.upgrades?.collect_bonus),
+          ceasefire_recovery: clampUpg('ceasefire_recovery', save.prestige.upgrades?.ceasefire_recovery),
         },
       };
     }
@@ -2046,10 +2054,6 @@ export class GameWorld {
       }
     }
 
-    if (cfg.shieldRegenFrac && cfg.shieldRegenFrac > 0 && this.shield < this.maxShield) {
-      this.shield = Math.min(this.maxShield, this.shield + this.maxShield * cfg.shieldRegenFrac);
-    }
-
     return true;
   }
 
@@ -2280,8 +2284,7 @@ export class GameWorld {
     const auraY: number[] = [];
     for (let r = 0; r < eMax; r++) {
       if (this.enemies.pool.alive[r] === 0) continue;
-      const eTraits = this.catalog.enemies[this.enemies.defId[r]!]!.def.traits;
-      if (eTraits?.includes('aura_haste') || this.enemies.eliteAffix[r] === 1) {
+      if ((this.catalog.enemies[this.enemies.defId[r]!]!.traitMask & ENEMY_TRAIT_AURA_HASTE) !== 0 || this.enemies.eliteAffix[r] === 1) {
         auraX.push(this.enemies.x[r]!);
         auraY.push(this.enemies.y[r]!);
       }
@@ -2294,7 +2297,7 @@ export class GameWorld {
       if (this.enemies.shockTicks[r]! > 0) this.enemies.shockTicks[r] = this.enemies.shockTicks[r]! - 1;
 
       const cdef = this.catalog.enemies[this.enemies.defId[r]!]!;
-      const traits = cdef.def.traits;
+      const tMask = cdef.traitMask;
       const affix = this.enemies.eliteAffix[r]!;
 
       // Check if buffed by an Aura Commander or Haste Elite
@@ -2346,7 +2349,7 @@ export class GameWorld {
       }
 
       // Trait: portal_summon (summons swarmers periodically!)
-      if (traits?.includes('portal_summon') && age % 165 === 90 && this.enemies.pool.count < 76) {
+      if ((tMask & ENEMY_TRAIT_PORTAL_SUMMON) !== 0 && age % 165 === 90 && this.enemies.pool.count < 76) {
         const swId = this.catalog.enemyById.get('enemy.v_swarmer') ?? 0;
         const px = this.enemies.x[r]!;
         const py = this.enemies.y[r]!;
@@ -2356,7 +2359,7 @@ export class GameWorld {
       }
 
       // Trait: blink_step (or Blink Elite Affix #4!)
-      if (traits?.includes('blink_step') || affix === 4) {
+      if ((tMask & ENEMY_TRAIT_BLINK_STEP) !== 0 || affix === 4) {
         const cycle = age % 180;
         if (cycle === 144) {
           const rng = this.rng.stream('blink');
@@ -2374,7 +2377,7 @@ export class GameWorld {
       }
 
       // Trait: kamikaze_burst proximity detonation (only hits if enemy core reaches player pinpoint Shift hitbox!)
-      if (traits?.includes('kamikaze_burst') && this.enemies.isElite[r] === 0) {
+      if ((tMask & ENEMY_TRAIT_KAMIKAZE_BURST) !== 0 && this.enemies.isElite[r] === 0) {
         const dPlayer = Math.hypot(this.enemies.x[r]! - this.playerX, this.enemies.y[r]! - this.playerY);
         const kamikazeHitR = this.playerHitboxRadius + this.enemies.radius[r]! * 0.55;
         if (dPlayer <= kamikazeHitR) {
@@ -2434,7 +2437,7 @@ export class GameWorld {
       ) {
         const cd = this.enemies.fireCd[r]!;
         const tele = cdef.def.attack.telegraphTicks ?? 0;
-        const isSniper = traits?.includes('sniper_telegraph') ?? false;
+        const isSniper = (tMask & ENEMY_TRAIT_SNIPER_TELEGRAPH) !== 0;
 
         if (cd > 0) {
           const stepDown = hasted ? 2 : 1;
@@ -2715,7 +2718,7 @@ export class GameWorld {
     const atk = cdef.def.attack!;
     const ex = this.enemies.x[eRow]!;
     const ey = this.enemies.y[eRow]!;
-    const isSniper = cdef.def.traits?.includes('sniper_telegraph') ?? false;
+    const isSniper = (cdef.traitMask & ENEMY_TRAIT_SNIPER_TELEGRAPH) !== 0;
     const isBoss = this.enemies.isBoss[eRow] !== 0;
     const isElite = this.enemies.isElite[eRow] !== 0;
     const phase = this.enemies.bossPhase[eRow]!;
@@ -2732,7 +2735,7 @@ export class GameWorld {
     const petalIdx = this.catalog.bulletById.get('bullet.enemy_boss_petal') ?? vioIdx;
 
     // ---- GRAND 4-PHASE MULTI-LAYER BOSS RITUAL PATTERNS (Symmetrical Touhou Jewels in warm Danger Palette!) ----
-    if (isBoss && cdef.def.traits?.includes('boss_rituals')) {
+    if (isBoss && (cdef.traitMask & ENEMY_TRAIT_BOSS_RITUALS) !== 0) {
       const ringEm = this.catalog.emitters[this.catalog.emitterById.get('emit.ring_wave') ?? 0]!;
       const wingEm = this.catalog.emitters[this.catalog.emitterById.get('emit.wing_mirror') ?? 0]!;
       const roseEm = this.catalog.emitters[this.catalog.emitterById.get('emit.rose_petal') ?? 0]!;
@@ -3272,8 +3275,9 @@ export class GameWorld {
     }
 
     // Trait: reflect_cycle (or Reflect Elite Affix #3!) — emits slow counter-sparks when hit during reflective stance
-    const hitDef = this.catalog.enemies[this.enemies.defId[row]!]!.def;
-    if ((hitDef.traits?.includes('reflect_cycle') || this.enemies.eliteAffix[row] === 3) && (this.enemies.age[row]! % 240) >= 150 && (this.tick % 14 === 0)) {
+    const hitCompiled = this.catalog.enemies[this.enemies.defId[row]!]!;
+    const hitDef = hitCompiled.def;
+    if (((hitCompiled.traitMask & ENEMY_TRAIT_REFLECT_CYCLE) !== 0 || this.enemies.eliteAffix[row] === 3) && (this.enemies.age[row]! % 240) >= 150 && (this.tick % 14 === 0)) {
       const redIdx = this.catalog.bulletById.get('bullet.enemy_red_orb') ?? -1;
       if (redIdx >= 0 && this.enemyBullets.pool.count < 600) {
         const a = Math.atan2(this.playerY - this.enemies.y[row]!, this.playerX - this.enemies.x[row]!);
@@ -3437,8 +3441,6 @@ export class GameWorld {
       this.xp -= this.xpNext;
       this.level++;
       this.xpNext = Math.round(this.xpNext * 1.26 + 15);
-      this.maxHp += 8;
-      this.hp = Math.min(this.maxHp, this.hp + 15);
       // Level Milestone Evolution Credit every 12 levels (keeps pacing smooth!)
       if (this.mode === 'arcade' && this.level % 12 === 0) {
         this.evolution.grantCredit(1);
@@ -3466,7 +3468,7 @@ export class GameWorld {
     });
 
     // Trait: split_on_death
-    if (cdef.def.traits?.includes('split_on_death')) {
+    if ((cdef.traitMask & ENEMY_TRAIT_SPLIT_ON_DEATH) !== 0) {
       const swarmerId = this.catalog.enemyById.get('enemy.v_swarmer') ?? 0;
       for (let i = 0; i < 4; i++) {
         const a = (i / 4) * Math.PI * 2;
@@ -3474,7 +3476,7 @@ export class GameWorld {
       }
     }
     // Trait: kamikaze_burst on death
-    if (cdef.def.traits?.includes('kamikaze_burst')) {
+    if ((cdef.traitMask & ENEMY_TRAIT_KAMIKAZE_BURST) !== 0) {
       this.detonateKamikaze(row);
     }
 
@@ -3755,7 +3757,7 @@ export class GameWorld {
     this.enemies.shockTicks[row] = 0;
     this.enemies.resonanceStacks[row] = 0;
     this.enemies.chainPrevHandle[row] = 0;
-    const hasOrbitGuard = cdef.def.traits?.includes('orbit_guard') ?? false;
+    const hasOrbitGuard = (cdef.traitMask & ENEMY_TRAIT_ORBIT_GUARD) !== 0;
     this.enemies.satMask[row] = hasOrbitGuard ? 0b111 : 0;
     this.enemies.satDurability[row] = hasOrbitGuard ? 12 : 0;
     // Assign deterministic random Elite Affix (1=迅捷, 2=双盾, 3=反射, 4=瞬影)

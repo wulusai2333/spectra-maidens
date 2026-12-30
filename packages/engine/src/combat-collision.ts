@@ -10,7 +10,7 @@ import {
 } from '@danmaku/core';
 import type { EvolutionManager } from './evolution';
 import { computePrestigeModifiers, type PrestigeState } from './prestige';
-import type { CompiledCatalog } from './registries';
+import { ENEMY_TRAIT_FRONT_SHIELD, type CompiledCatalog } from './registries';
 import {
   ANCHOR_SINGULARITY,
   BEAM_FLAG_HOSTILE_LETHAL,
@@ -185,8 +185,7 @@ export function stepWorldCollisions(host: CombatCollisionHost): void {
         const hitR = br + host.aeR[ai]!;
         if (dx * dx + dy * dy <= hitR * hitR) {
           let dmgMul = 1.0;
-          const eDef = host.catalog.enemies[host.enemies.defId[e]!]!.def;
-          if (eDef.traits?.includes('front_shield') && by > host.aeY[ai]! + 4 && host.enemies.shieldM[e]! > 0) {
+          if ((host.catalog.enemies[host.enemies.defId[e]!]!.traitMask & ENEMY_TRAIT_FRONT_SHIELD) !== 0 && by > host.aeY[ai]! + 4 && host.enemies.shieldM[e]! > 0) {
             dmgMul = 0.45;
           }
           const killed = host.damageEnemy(
@@ -324,10 +323,24 @@ export function stepWorldCollisions(host: CombatCollisionHost): void {
     } else if (dist <= beamHalf + host.playerGrazeRadius && host.tick % 6 === 0) {
       host.grazeCount++;
       if (host.mode !== 'sandbox' && host.grazeCount > host.maxGrazeCount) host.maxGrazeCount = host.grazeCount;
-      if (host.isTouhouRulesActive()) host.grantTouhouScore(500);
+      if (host.isTouhouRulesActive()) {
+        host.grantTouhouScore(500);
+      } else if (host.hitWarnCount > 0) {
+        host.grazeCleanseAccum++;
+        if (host.grazeCleanseAccum >= 30) {
+          host.grazeCleanseAccum = 0;
+          host.hitWarnCount = Math.max(0, host.hitWarnCount - 1);
+          host.cues.push({ kind: 'vfx.float_text', x: host.playerX, y: host.playerY - 40, radius: 0, color: 0x38f2ff, intensity: 0.95, priority: 1, label: '✦ 擦弹净化 -1' });
+        }
+      }
       host.grazeDecayTimer = 150;
+      const gMul = host.evolution.getGrazeOverdriveMultiplier();
+      const chPassiveGraze = !host.isTouhouRulesActive() && host.getActiveCharacter().incremental.passiveKind === 'graze_charge' ? 1.25 : 1.0;
+      const maxGraze = 2.5 + host.evolution.buffs.grazeOverdriveStacks * 0.35;
+      host.grazeMult = Math.min(maxGraze, host.grazeMult + 0.045 * gMul);
+      host.overdriveEnergy = Math.min(100, host.overdriveEnergy + 2.6 * gMul * chPassiveGraze);
       host.cues.push({ kind: 'vfx.brush_spark', x: (host.playerX + cx) * 0.5, y: (host.playerY + cy) * 0.5, radius: 14, color: 0xfef08a, intensity: 0.9, priority: 1 });
-      host.cues.push({ kind: 'sfx.brush', x: host.playerX, y: host.playerY, radius: 0, color: 0xffffff, intensity: 0.7, priority: 2, pitchScale: 1.15 });
+      host.cues.push({ kind: 'sfx.brush', x: host.playerX, y: host.playerY, radius: 0, color: 0xffffff, intensity: 0.7, priority: 2, pitchScale: 0.95 + Math.min(0.45, (host.grazeMult - 1) * 0.25) });
     }
   }
 }

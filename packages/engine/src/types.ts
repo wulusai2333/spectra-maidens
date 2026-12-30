@@ -663,8 +663,8 @@ export interface GameSaveState {
   readonly totalKills: number;
   readonly milestoneBonusMult: number;
   readonly momentumStreak: number;
-  readonly maxHp: number;
-  readonly maxShield: number;
+  readonly maxHp?: number;
+  readonly maxShield?: number;
   readonly farmCurrentDepth?: boolean;
   readonly grazeCount?: number;
   readonly overdriveEnergy?: number;

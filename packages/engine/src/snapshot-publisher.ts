@@ -23,7 +23,14 @@ import {
 } from '@danmaku/core';
 import { packPickupsToSnapshot, type PickupTable } from './pickups';
 import { computePrestigeModifiers, type PrestigeState } from './prestige';
-import type { CompiledCatalog } from './registries';
+import {
+  ENEMY_TRAIT_AURA_HASTE,
+  ENEMY_TRAIT_BLINK_STEP,
+  ENEMY_TRAIT_FRONT_SHIELD,
+  ENEMY_TRAIT_PORTAL_SUMMON,
+  ENEMY_TRAIT_REFLECT_CYCLE,
+  type CompiledCatalog,
+} from './registries';
 import {
   ANCHOR_MAGIC_SIGIL,
   ANCHOR_PRISM_CRYSTAL,
@@ -212,21 +219,21 @@ export function publishWorldSnapshot(host: SnapshotPublisherHost, out: RenderSna
       pushSigil(ex, ey, rad, host.tick * 0.10, SHAPE_SIGIL, 0xfef08a, 0xfacc15, 0.78, 1.1, host.tick * 0.12, 6);
       pushSigil(ex, ey, rad * 1.12, -host.tick * 0.08, SHAPE_RING, 0xffffff, 0xf59e0b, 0.75, 1.0, 0, 0);
     }
-    const traits = host.catalog.enemies[host.enemies.defId[r]!]!.def.traits;
+    const tMask = host.catalog.enemies[host.enemies.defId[r]!]!.traitMask;
     const affix = host.enemies.eliteAffix[r]!;
-    if (traits?.includes('aura_haste') || affix === 1) {
+    if ((tMask & ENEMY_TRAIT_AURA_HASTE) !== 0 || affix === 1) {
       pushSigil(ex, ey, 195, host.tick * 0.015, SHAPE_SIGIL, 0xd9f99d, 0x84cc16, 0.30, 0.7, host.tick * 0.03, 6);
     }
-    if (traits?.includes('portal_summon')) {
+    if ((tMask & ENEMY_TRAIT_PORTAL_SUMMON) !== 0) {
       pushSigil(ex, ey, 62, -host.tick * 0.05, SHAPE_SIGIL, 0xf3e8ff, 0xa855f7, 0.55, 1.0, host.tick * 0.06, 6);
     }
-    if ((traits?.includes('blink_step') || affix === 4) && host.enemies.telegraphTicks[r]! > 0) {
+    if (((tMask & ENEMY_TRAIT_BLINK_STEP) !== 0 || affix === 4) && host.enemies.telegraphTicks[r]! > 0) {
       pushSigil(host.enemies.p0[r]!, host.enemies.p1[r]!, 36, host.tick * 0.12, SHAPE_RING, 0xf5d0fe, 0xd946ef, 0.65, 1.0, 0, 0);
     }
-    if (traits?.includes('front_shield') && host.enemies.shieldM[r]! > 0) {
+    if ((tMask & ENEMY_TRAIT_FRONT_SHIELD) !== 0 && host.enemies.shieldM[r]! > 0) {
       pushSigil(ex, ey + 8, host.enemies.radius[r]! * 1.45, 0, SHAPE_RING, 0xbae6fd, 0x38bdf8, 0.55, 0.9, 0, 0);
     }
-    if ((traits?.includes('reflect_cycle') || affix === 3) && (host.enemies.age[r]! % 240) >= 150) {
+    if (((tMask & ENEMY_TRAIT_REFLECT_CYCLE) !== 0 || affix === 3) && (host.enemies.age[r]! % 240) >= 150) {
       pushSigil(ex, ey, host.enemies.radius[r]! * 1.5, host.tick * 0.08, SHAPE_RING, 0xffffff, 0xe2e8f0, 0.65, 1.0, 0, 0);
     }
     const satMask = host.enemies.satMask[r]!;

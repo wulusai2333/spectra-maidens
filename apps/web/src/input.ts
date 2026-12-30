@@ -167,10 +167,18 @@ export class InputController {
         this.clearAll();
         return;
       }
+      // Keep the primary active drag finger locked so secondary touch fingers never hijack movement
+      if (this.dragPointerId !== null && this.dragPointerId !== e.pointerId) {
+        return;
+      }
       this.dragPointerId = e.pointerId;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
-      this.canvas.setPointerCapture(e.pointerId);
+      try {
+        this.canvas.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture failures on detached/synthetic pointers
+      }
     });
 
     this.canvas.addEventListener('pointermove', (e) => {

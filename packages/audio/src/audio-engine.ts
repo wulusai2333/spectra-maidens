@@ -1,5 +1,51 @@
 import type { CueEvent } from '@danmaku/core';
 
+// Pre-allocated 32-step procedural BGM patterns (zero per-step array allocations)
+const BGM_NORMAL_LEAD: readonly number[] = [
+  74, 0, 77, 0, 81, 0, 79, 77, 74, 0, 72, 0, 74, 0, 69, 0,
+  70, 0, 74, 0, 77, 0, 81, 79, 77, 0, 76, 0, 72, 74, 76, 0,
+];
+const BGM_NORMAL_BASS: readonly number[] = [
+  38, 50, 38, 50, 38, 50, 41, 53, 34, 46, 34, 46, 36, 48, 36, 48,
+  34, 46, 34, 46, 36, 48, 36, 48, 38, 50, 38, 50, 40, 52, 45, 57,
+];
+const BGM_BOSS_LEAD: readonly number[] = [
+  78, 81, 85, 81, 83, 81, 78, 76, 78, 0, 81, 83, 85, 0, 88, 0,
+  90, 88, 85, 83, 81, 83, 85, 81, 78, 76, 73, 76, 78, 81, 85, 0,
+];
+const BGM_BOSS_BASS: readonly number[] = [
+  42, 54, 42, 54, 42, 54, 45, 57, 40, 52, 40, 52, 38, 50, 40, 52,
+  42, 54, 42, 54, 45, 57, 47, 59, 49, 61, 47, 59, 45, 57, 44, 56,
+];
+const BGM_EXTRA_BOSS_LEAD: readonly number[] = [
+  80, 83, 87, 92, 90, 87, 85, 83, 80, 83, 87, 90, 92, 95, 92, 87,
+  88, 87, 85, 83, 80, 83, 87, 92, 95, 92, 90, 87, 85, 87, 90, 92,
+];
+const BGM_EXTRA_STAGE_LEAD: readonly number[] = [
+  80, 0, 83, 87, 85, 0, 83, 80, 79, 0, 83, 85, 87, 0, 92, 0,
+  90, 87, 85, 83, 80, 0, 83, 87, 85, 83, 80, 79, 80, 83, 87, 0,
+];
+const BGM_EXTRA_BASS: readonly number[] = [
+  44, 56, 44, 56, 47, 59, 44, 56, 40, 52, 40, 52, 42, 54, 44, 56,
+  40, 52, 44, 56, 47, 59, 49, 61, 51, 63, 49, 61, 47, 59, 46, 58,
+];
+const BGM_NORMAL_ARP: readonly number[] = [
+  86, 89, 93, 89, 86, 89, 93, 96, 82, 86, 89, 86, 84, 88, 91, 88,
+  82, 86, 89, 93, 84, 88, 91, 96, 86, 89, 93, 98, 93, 91, 89, 88,
+];
+const BGM_BOSS_ARP: readonly number[] = [
+  90, 93, 97, 93, 90, 93, 97, 100, 88, 92, 95, 92, 86, 90, 93, 90,
+  90, 93, 97, 102, 93, 97, 100, 97, 95, 92, 88, 92, 93, 97, 102, 97,
+];
+const BGM_EXTRA_ARP: readonly number[] = [
+  92, 95, 99, 104, 99, 95, 92, 95, 90, 94, 97, 102, 97, 94, 90, 94,
+  88, 92, 95, 99, 92, 95, 99, 104, 95, 99, 102, 107, 104, 99, 95, 94,
+];
+
+function midiToHz(m: number): number {
+  return 440 * Math.pow(2, (m - 69) / 12);
+}
+
 /**
  * Pure WebAudio Arcade Synthesizer + Procedural Step-Sequencer BGM.
  * Zero external audio assets; strictly read-only presentation consumer.
@@ -180,7 +226,7 @@ export class ArcadeAudioEngine {
     switch (kind) {
       case 'sfx.refract_beam': {
         // REFRACTING PRISM CANNON: Subtle, silky crystalline optical chime — balanced so it NEVER overpowers Arc/BGM/Graze!
-        if (!this.canPlay(kind, nowMs, 155)) return;
+        if (!this.canPlay(kind, nowMs, 155) || !this.reserveVoice(160)) return;
         const osc1 = ctx.createOscillator();
         const lp = ctx.createBiquadFilter();
         const g = ctx.createGain();
@@ -203,7 +249,7 @@ export class ArcadeAudioEngine {
 
       case 'sfx.fractal_arc': {
         // HIGH-VOLTAGE ARC CANNON: Punchy balanced low-freq coil buzz + crisp electric arc snap
-        if (!this.canPlay(kind, nowMs, 140)) return;
+        if (!this.canPlay(kind, nowMs, 140) || !this.reserveVoice(180)) return;
         const buzz = ctx.createOscillator();
         const buzzLp = ctx.createBiquadFilter();
         const buzzG = ctx.createGain();
@@ -241,7 +287,7 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.shot_pulse': {
-        if (!this.canPlay(kind, nowMs, 75)) return;
+        if (!this.canPlay(kind, nowMs, 75) || !this.reserveVoice(60)) return;
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         osc.type = 'square';
@@ -258,7 +304,7 @@ export class ArcadeAudioEngine {
 
       case 'sfx.slash_sweep': {
         // Moon Boomerang: crisp silver crescent wind-slash sweep
-        if (!this.canPlay(kind, nowMs, 110)) return;
+        if (!this.canPlay(kind, nowMs, 110) || !this.reserveVoice(120)) return;
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         osc.type = 'triangle';
@@ -275,7 +321,7 @@ export class ArcadeAudioEngine {
 
       case 'sfx.burst_chime': {
         // Prism Firework: crisp twin-spark blooming bell pop
-        if (!this.canPlay(kind, nowMs, 120)) return;
+        if (!this.canPlay(kind, nowMs, 120) || !this.reserveVoice(140)) return;
         const freqs = [1180 * pitch, 1760 * pitch];
         freqs.forEach((f, idx) => {
           const osc = ctx.createOscillator();
@@ -296,7 +342,7 @@ export class ArcadeAudioEngine {
 
       case 'sfx.resonance_ping': {
         // Abyssal Tuning Fork: pure dual-harmonic metallic resonance ping!
-        if (!this.canPlay(kind, nowMs, 105)) return;
+        if (!this.canPlay(kind, nowMs, 105) || !this.reserveVoice(180)) return;
         const ratios = [880 * pitch, 1318.5 * pitch];
         ratios.forEach((f, idx) => {
           const osc = ctx.createOscillator();
@@ -315,7 +361,7 @@ export class ArcadeAudioEngine {
 
       case 'sfx.brush': {
         // PRECISION GRAZE TINK! Ultra-crisp high-pitch metallic click-spark
-        if (!this.canPlay(kind, nowMs, 40)) return;
+        if (!this.canPlay(kind, nowMs, 40) || !this.reserveVoice(60)) return;
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         osc.type = 'sine';
@@ -331,7 +377,7 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.kill_pop': {
-        if (!this.canPlay(kind, nowMs, 55)) return;
+        if (!this.canPlay(kind, nowMs, 55) || !this.reserveVoice(140)) return;
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         osc.type = 'triangle';
@@ -347,7 +393,7 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.shield_nova': {
-        if (!this.canPlay(kind, nowMs, 140)) return;
+        if (!this.canPlay(kind, nowMs, 140) || !this.reserveVoice(280)) return;
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         osc.type = 'sawtooth';
@@ -363,7 +409,7 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.upgrade_chime': {
-        if (!this.canPlay(kind, nowMs, 110)) return;
+        if (!this.canPlay(kind, nowMs, 110) || !this.reserveVoice(300)) return;
         const notes = [523.25, 659.25, 783.99, 1046.5];
         notes.forEach((freq, idx) => {
           const osc = ctx.createOscillator();
@@ -382,7 +428,7 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.major_warning': {
-        if (!this.canPlay(kind, nowMs, 600)) return;
+        if (!this.canPlay(kind, nowMs, 600) || !this.reserveVoice(650)) return;
         for (let b = 0; b < 3; b++) {
           const st = t + b * 0.22;
           const osc = ctx.createOscillator();
@@ -401,7 +447,7 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.overdrive_burst': {
-        if (!this.canPlay(kind, nowMs, 500)) return;
+        if (!this.canPlay(kind, nowMs, 500) || !this.reserveVoice(580)) return;
         const chord = [440, 554.37, 659.25, 880, 1108.73];
         chord.forEach((f, idx) => {
           const osc = ctx.createOscillator();
@@ -557,41 +603,10 @@ export class ArcadeAudioEngine {
     const step = this.seqStep++ % 32;
     const t = ctx.currentTime + 0.01;
 
-    // Arcade energetic D-minor / Boss F#-minor / Extra Stage 7 G#-minor high-tension 32-step patterns
-    const normalLead = [
-      74, 0, 77, 0, 81, 0, 79, 77, 74, 0, 72, 0, 74, 0, 69, 0,
-      70, 0, 74, 0, 77, 0, 81, 79, 77, 0, 76, 0, 72, 74, 76, 0,
-    ];
-    const normalBass = [
-      38, 50, 38, 50, 38, 50, 41, 53, 34, 46, 34, 46, 36, 48, 36, 48,
-      34, 46, 34, 46, 36, 48, 36, 48, 38, 50, 38, 50, 40, 52, 45, 57,
-    ];
-    const bossLead = [
-      78, 81, 85, 81, 83, 81, 78, 76, 78, 0, 81, 83, 85, 0, 88, 0,
-      90, 88, 85, 83, 81, 83, 85, 81, 78, 76, 73, 76, 78, 81, 85, 0,
-    ];
-    const bossBass = [
-      42, 54, 42, 54, 42, 54, 45, 57, 40, 52, 40, 52, 38, 50, 40, 52,
-      42, 54, 42, 54, 45, 57, 47, 59, 49, 61, 47, 59, 45, 57, 44, 56,
-    ];
-    // Extra Stage 7 (深夜降智星海 · 降智龙 & 糖包): Hyper-kinetic G#-minor arcade Touhou Extra theme!
-    const extraLead = this.bossMode
-      ? [
-          80, 83, 87, 92, 90, 87, 85, 83, 80, 83, 87, 90, 92, 95, 92, 87,
-          88, 87, 85, 83, 80, 83, 87, 92, 95, 92, 90, 87, 85, 87, 90, 92,
-        ]
-      : [
-          80, 0, 83, 87, 85, 0, 83, 80, 79, 0, 83, 85, 87, 0, 92, 0,
-          90, 87, 85, 83, 80, 0, 83, 87, 85, 83, 80, 79, 80, 83, 87, 0,
-        ];
-    const extraBass = [
-      44, 56, 44, 56, 47, 59, 44, 56, 40, 52, 40, 52, 42, 54, 44, 56,
-      40, 52, 44, 56, 47, 59, 49, 61, 51, 63, 49, 61, 47, 59, 46, 58,
-    ];
-
-    const lead = this.extraMode ? extraLead : (this.bossMode ? bossLead : normalLead);
-    const bass = this.extraMode ? extraBass : (this.bossMode ? bossBass : normalBass);
-    const midiToHz = (m: number) => 440 * Math.pow(2, (m - 69) / 12);
+    const lead = this.extraMode
+      ? (this.bossMode ? BGM_EXTRA_BOSS_LEAD : BGM_EXTRA_STAGE_LEAD)
+      : (this.bossMode ? BGM_BOSS_LEAD : BGM_NORMAL_LEAD);
+    const bass = this.extraMode ? BGM_EXTRA_BASS : (this.bossMode ? BGM_BOSS_BASS : BGM_NORMAL_BASS);
 
     // Lead voice (classic arcade square wave)
     const lNote = lead[step]!;
@@ -626,19 +641,7 @@ export class ArcadeAudioEngine {
     // Milestone-Tier Dynamic BGM Evolution!
     // Depth 50+ (tier >= 1) or Boss / Extra: activates bright 16th-note high arpeggio shimmer!
     if (!this.paused && (this.tierLevel >= 1 || this.bossMode || this.extraMode)) {
-      const normalArp = [
-        86, 89, 93, 89, 86, 89, 93, 96, 82, 86, 89, 86, 84, 88, 91, 88,
-        82, 86, 89, 93, 84, 88, 91, 96, 86, 89, 93, 98, 93, 91, 89, 88,
-      ];
-      const bossArp = [
-        90, 93, 97, 93, 90, 93, 97, 100, 88, 92, 95, 92, 86, 90, 93, 90,
-        90, 93, 97, 102, 93, 97, 100, 97, 95, 92, 88, 92, 93, 97, 102, 97,
-      ];
-      const extraArp = [
-        92, 95, 99, 104, 99, 95, 92, 95, 90, 94, 97, 102, 97, 94, 90, 94,
-        88, 92, 95, 99, 92, 95, 99, 104, 95, 99, 102, 107, 104, 99, 95, 94,
-      ];
-      const arpNote = (this.extraMode ? extraArp : (this.bossMode ? bossArp : normalArp))[step]!;
+      const arpNote = (this.extraMode ? BGM_EXTRA_ARP : (this.bossMode ? BGM_BOSS_ARP : BGM_NORMAL_ARP))[step]!;
       if (arpNote > 0 && (this.tierLevel >= 2 || this.extraMode || step % 2 === 0)) {
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
@@ -719,10 +722,24 @@ export class ArcadeAudioEngine {
   }
 
   dispose(): void {
-    if (this.seqTimer !== null) window.clearInterval(this.seqTimer);
+    if (this.seqTimer !== null) {
+      window.clearInterval(this.seqTimer);
+      this.seqTimer = null;
+    }
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.onVisibilityChange);
     }
-    if (this.ctx) void this.ctx.close();
+    if (this.ctx) {
+      void this.ctx.close();
+      this.ctx = null;
+    }
+    this.masterGain = null;
+    this.sfxGain = null;
+    this.bgmGain = null;
+    this.bgmFilter = null;
+    this.noiseBuf = null;
+    this.activeSfxVoices = 0;
+    this.lastPlayed.clear();
+    this.stateInitialized = false;
   }
 }

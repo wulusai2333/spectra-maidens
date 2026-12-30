@@ -300,12 +300,16 @@ describe('ArcadeAudioEngine', () => {
 
     for (const kind of allSfx) {
       nowMs += 1000;
+      for (const t of timeoutCallbacks) t.fn();
+      timeoutCallbacks = [];
       const beforeOsc = fakeCtx.oscillators.length;
       engine.ingestCues([makeCue(kind, 1.0, 1.1)]);
       expect(fakeCtx.oscillators.length, `expected oscillator for ${kind}`).toBeGreaterThan(beforeOsc);
     }
 
     // Cooldown throttling: immediate repeat of sfx.shot_pulse within 75ms must be suppressed
+    for (const t of timeoutCallbacks) t.fn();
+    timeoutCallbacks = [];
     const beforeThrottle = fakeCtx.oscillators.length;
     nowMs += 1000;
     engine.ingestCues([makeCue('sfx.shot_pulse')]);
