@@ -171,7 +171,7 @@
 
           <div class="th-score-block">
             <div class="th-score-row">
-              <span class="th-label">HISCORE</span>
+              <span id="th-hiscore-label" class="th-label">HISCORE</span>
               <strong id="th-hiscore" class="th-num gold">000,000,000</strong>
             </div>
             <div class="th-score-row">
@@ -384,7 +384,13 @@
             </div>
             <div class="milestone-wall" id="milestone-wall"></div>
 
-            <div class="dps-section-title">东方模式 · 4 难度最高分与 1CC 徽章</div>
+            <div class="dps-section-title th-rec-section-head">
+              <span>东方模式 · 通关与 1CC 徽章（手动 / AI 独立记录）</span>
+              <span class="th-rec-legend">
+                <span class="rec-tag manual">🎮 手动</span>
+                <span class="rec-tag ai">🤖 AI 观战</span>
+              </span>
+            </div>
             <div id="touhou-record-grid" class="touhou-record-grid"></div>
 
             <div class="dps-section-title">东方符卡收集册（<span id="lbl-spell-book-count">0/18</span><span id="lbl-spell-book-hint"> · 点击可直达实验室单练</span>）</div>
@@ -588,6 +594,22 @@
             <h2>选择一项晋升路线或永久增幅</h2>
           </div>
           <div id="evo-cards" class="evo-cards"></div>
+        </div>
+      </div>
+
+      <!-- AI Spectator Enable Confirmation Modal (Prevents accidental taps / record taint) -->
+      <div id="autopilot-confirm-modal" class="evo-overlay ap-confirm-overlay hidden">
+        <div class="start-card ap-confirm-card">
+          <div class="start-badge ap-confirm-badge">🤖 开启 AI 观战确认</div>
+          <h2 class="ap-confirm-title">确认开启超级 AI 观战代打？</h2>
+          <p id="ap-confirm-desc" class="ap-confirm-desc">
+            开启后超级 AI 将接管移动、穿弹、擦弹、冲线收点与 10 帧决死（纯合法输入，随时可一键关闭）。
+          </p>
+          <div id="ap-confirm-warn" class="ap-confirm-warn hidden"></div>
+          <div class="ap-confirm-actions">
+            <button id="btn-ap-confirm" type="button" class="primary-btn gold">🤖 确认开启 AI 观战</button>
+            <button id="btn-ap-cancel" type="button" class="mini-btn">取消（保持手动）</button>
+          </div>
         </div>
       </div>
 

@@ -38,10 +38,17 @@ import {
 import { ArcadeAudioEngine } from '@danmaku/audio';
 import { InputController } from './input';
 import { FloatingTextOverlay } from './floating-text';
+import {
+  getTouhouRecordForRun,
+  hasClearedMainTouhouRecord,
+  loadArchive,
+  recordTouhouProgress,
+  saveArchive,
+  TOUHOU_DIFFICULTY_KEYS,
+} from './archive';
 
 const SAVE_STORAGE_KEY = 'prism-danmaku:save:v1';
 const PREFS_STORAGE_KEY = 'prism-danmaku:prefs:v1';
-const ARCHIVE_STORAGE_KEY = 'prism-danmaku:archive:v1';
 const DEV_UNLOCK_KEY = 'prism-danmaku:dev_unlock:v1';
 const IS_DEV_BUILD = Boolean((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV);
 const ASSET_BASE = (((import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL) || './').replace(/\/?$/, '/');
@@ -116,66 +123,6 @@ interface UserPrefs {
   playerTier: PixelRosterTier;
   bossPinId: string;
   touhouDifficulty: TouhouDifficulty;
-}
-
-interface TouhouDifficultyRecord {
-  hiScore: number;
-  cleared: boolean;
-  oneCC: boolean;
-}
-
-interface ArchiveStore {
-  touhouRecords: Record<TouhouDifficulty, TouhouDifficultyRecord>;
-  spellsSeen: string[];
-  spellsCaptured: string[];
-}
-
-function createDefaultArchive(): ArchiveStore {
-  return {
-    touhouRecords: {
-      easy: { hiScore: 0, cleared: false, oneCC: false },
-      normal: { hiScore: 0, cleared: false, oneCC: false },
-      hard: { hiScore: 0, cleared: false, oneCC: false },
-      lunatic: { hiScore: 0, cleared: false, oneCC: false },
-    },
-    spellsSeen: [],
-    spellsCaptured: [],
-  };
-}
-
-function loadArchive(): ArchiveStore {
-  const def = createDefaultArchive();
-  try {
-    const raw = window.localStorage.getItem(ARCHIVE_STORAGE_KEY);
-    if (!raw) return def;
-    const p = JSON.parse(raw) as Partial<ArchiveStore>;
-    const out = createDefaultArchive();
-    if (p.touhouRecords) {
-      for (const d of ['easy', 'normal', 'hard', 'lunatic'] as const) {
-        const rec = p.touhouRecords[d];
-        if (rec) {
-          out.touhouRecords[d] = {
-            hiScore: Number.isFinite(rec.hiScore) ? Math.max(0, Math.floor(rec.hiScore)) : 0,
-            cleared: !!rec.cleared,
-            oneCC: !!rec.oneCC,
-          };
-        }
-      }
-    }
-    if (Array.isArray(p.spellsSeen)) out.spellsSeen = p.spellsSeen.filter((s): s is string => typeof s === 'string');
-    if (Array.isArray(p.spellsCaptured)) out.spellsCaptured = p.spellsCaptured.filter((s): s is string => typeof s === 'string');
-    return out;
-  } catch {
-    return def;
-  }
-}
-
-function saveArchive(store: ArchiveStore): void {
-  try {
-    window.localStorage.setItem(ARCHIVE_STORAGE_KEY, JSON.stringify(store));
-  } catch {
-    // Ignore storage errors
-  }
 }
 
 function loadSavedRun(): GameSaveState | null {
@@ -330,6 +277,8 @@ function bootstrap(): void {
   const world = new GameWorld(catalog, { mode: 'sandbox', seed: 2026 });
   const autoPilot = new SuperAutoPilot();
   let autoPilotEnabled = false;
+  let touhouRunUsedAi = false;
+  let apConfirmPrevPaused = false;
   let renderer: WebGLDanmakuRenderer;
   try {
     renderer = new WebGLDanmakuRenderer(canvas);
@@ -432,6 +381,7 @@ function bootstrap(): void {
   const thDiffBadge = document.getElementById('th-diff-badge')!;
   const thStageTitle = document.getElementById('th-stage-title')!;
   const thStageSub = document.getElementById('th-stage-sub')!;
+  const thHiScoreLabelEl = document.getElementById('th-hiscore-label')!;
   const thHiScoreEl = document.getElementById('th-hiscore')!;
   const thScoreEl = document.getElementById('th-score')!;
   const thLivesStars = document.getElementById('th-lives-stars')!;
@@ -504,6 +454,11 @@ function bootstrap(): void {
   const btnIncAutopilot = document.getElementById('btn-inc-autopilot')!;
   const btnHubAutopilot = document.getElementById('btn-hub-autopilot')!;
   const ptAutopilotBtn = document.getElementById('pt-autopilot-btn')!;
+  const autopilotConfirmModal = document.getElementById('autopilot-confirm-modal')!;
+  const apConfirmDescEl = document.getElementById('ap-confirm-desc')!;
+  const apConfirmWarnEl = document.getElementById('ap-confirm-warn')!;
+  const btnApConfirm = document.getElementById('btn-ap-confirm')!;
+  const btnApCancel = document.getElementById('btn-ap-cancel')!;
   const evolutionModal = document.getElementById('evolution-modal')!;
   const evoCardsEl = document.getElementById('evo-cards')!;
   const btnEvolution = document.getElementById('btn-evolution')!;
@@ -553,13 +508,18 @@ function bootstrap(): void {
     !startOverlay.classList.contains('hidden') ||
     !evolutionModal.classList.contains('hidden') ||
     !utilityModal.classList.contains('hidden') ||
-    !touhouResultModal.classList.contains('hidden');
+    !touhouResultModal.classList.contains('hidden') ||
+    !autopilotConfirmModal.classList.contains('hidden');
 
   const input = new InputController(canvas, () => renderer.viewport, {
     onAudioUnlock: () => audio.unlock(),
     onToggleMute: () => toggleMute(),
     onTogglePause: () => togglePause(),
     onEscape: () => {
+      if (!autopilotConfirmModal.classList.contains('hidden')) {
+        closeAutoPilotConfirm(false);
+        return true;
+      }
       if (!utilityModal.classList.contains('hidden')) {
         utilityModal.classList.add('hidden');
         return true;
@@ -611,15 +571,82 @@ function bootstrap(): void {
     }
   }
 
-  function toggleAutoPilot(): void {
-    autoPilotEnabled = !autoPilotEnabled;
+  function setAutoPilotEnabled(on: boolean): void {
+    autoPilotEnabled = on;
     autoPilot.reset();
+    if (on && world.mode === 'touhou' && startOverlay.classList.contains('hidden')) {
+      touhouRunUsedAi = true;
+    }
     if (autoPilotEnabled && world.mode === 'arcade' && world.getHudTelemetry().pendingEvolutionChoices) {
       world.chooseEvolution(0);
       evolutionModal.classList.add('hidden');
     }
     applyAutoPilotUi();
   }
+
+  function openAutoPilotConfirm(): void {
+    if (!autopilotConfirmModal.classList.contains('hidden')) return;
+    input.clearAll();
+    const inLiveGameplay = startOverlay.classList.contains('hidden');
+    apConfirmPrevPaused = world.paused;
+    if (inLiveGameplay && !world.paused) {
+      world.paused = true;
+      audio.setState(true, snapshot.majorEncounterActive, snapshot.tierLevel);
+    }
+
+    const inManualTouhou =
+      inLiveGameplay &&
+      world.mode === 'touhou' &&
+      !touhouRunUsedAi &&
+      world.touhou.stagePhase !== 'victory' &&
+      world.touhou.stagePhase !== 'game_over';
+
+    if (inManualTouhou) {
+      apConfirmDescEl.textContent =
+        '开启后超级 AI 将接管移动、穿弹、擦弹、冲线收点与 10 帧决死（纯合法输入，随时可点按钮关闭）。';
+      apConfirmWarnEl.textContent =
+        '⚠ 当前正处于【🎮 手动东方挑战】，一旦开启 AI 观战，本局的通关、1CC 与收符成绩将切换归入「🤖 AI 观战记录」，不再计入手动通关档案！';
+      apConfirmWarnEl.classList.remove('hidden');
+    } else {
+      apConfirmDescEl.textContent =
+        '开启后超级 AI 将全自动接管移动、穿弹微操、激光闪避、冲顶收点与 10 帧决死（纯合法输入，战斗中可随时一键关闭）。';
+      apConfirmWarnEl.textContent =
+        '提示：东方模式中「🎮 手动通关」与「🤖 AI 观战通关」会用独立标识分开记录，互不覆盖。';
+      apConfirmWarnEl.classList.remove('hidden');
+    }
+    autopilotConfirmModal.classList.remove('hidden');
+  }
+
+  function closeAutoPilotConfirm(confirmEnable: boolean): void {
+    if (autopilotConfirmModal.classList.contains('hidden')) return;
+    autopilotConfirmModal.classList.add('hidden');
+    const inLiveGameplay = startOverlay.classList.contains('hidden');
+    if (inLiveGameplay) {
+      world.paused = apConfirmPrevPaused;
+      audio.setState(world.paused, snapshot.majorEncounterActive, snapshot.tierLevel);
+    }
+    if (confirmEnable) {
+      setAutoPilotEnabled(true);
+      updateHud(world.getHudTelemetry());
+    }
+  }
+
+  function toggleAutoPilot(): void {
+    if (autoPilotEnabled) {
+      setAutoPilotEnabled(false);
+    } else {
+      openAutoPilotConfirm();
+    }
+  }
+
+  btnApConfirm.addEventListener('click', () => {
+    audio.unlock();
+    closeAutoPilotConfirm(true);
+  });
+  btnApCancel.addEventListener('click', () => closeAutoPilotConfirm(false));
+  autopilotConfirmModal.addEventListener('click', (e) => {
+    if (e.target === autopilotConfirmModal) closeAutoPilotConfirm(false);
+  });
 
   btnThAutopilot.addEventListener('click', toggleAutoPilot);
   btnIncAutopilot.addEventListener('click', toggleAutoPilot);
@@ -692,6 +719,7 @@ function bootstrap(): void {
       savePrefs(prefs);
       world.setPlayerCharacter(prefs.playerCharId);
       world.reset('touhou', diff);
+      touhouRunUsedAi = autoPilotEnabled;
     } else {
       world.setPlayerCharacter(prefs.playerCharId);
       world.reset(mode);
@@ -724,7 +752,7 @@ function bootstrap(): void {
   let secretBadgeClicks = 0;
 
   function hasClearedMainTouhou(): boolean {
-    return (['easy', 'normal', 'hard', 'lunatic'] as const).some((d) => archive.touhouRecords[d].cleared);
+    return hasClearedMainTouhouRecord(archive);
   }
 
   function isExtraUnlocked(): boolean {
@@ -804,6 +832,7 @@ function bootstrap(): void {
     floatText.clear();
     document.body.dataset.mode = 'touhou';
     world.startTouhouExtraStage(prefs.touhouDifficulty);
+    touhouRunUsedAi = autoPilotEnabled;
     lastBossCutinKey = '';
     lastResultModalKey = '';
     lastBombCutinTickSeen = -1;
@@ -1233,43 +1262,77 @@ function bootstrap(): void {
       })
       .join('');
 
-    // Touhou 4-Difficulty records & 1CC badges
-    touhouRecordGridEl.innerHTML = (['easy', 'normal', 'hard', 'lunatic'] as const)
-      .map((d) => {
-        const rec = archive.touhouRecords[d];
-        const cfg = TOUHOU_DIFFICULTIES[d];
-        const badge = rec.oneCC ? '★ 1CC' : rec.cleared ? '✓ 通关' : '未通关';
-        return `
-          <div class="th-rec-card ${rec.oneCC ? 'cleared' : ''}">
-            <strong>${cfg.label}</strong>
-            <span class="gold">${rec.hiScore.toLocaleString()}</span>
-            <span class="${rec.oneCC ? 'gold' : 'muted'}">${badge}</span>
+    // Touhou 4-Difficulty + Extra 7 records with separated Manual vs AI badges
+    const renderRecordCard = (
+      title: string,
+      rec: (typeof archive.touhouRecords)[TouhouDifficulty],
+      isExtraCard = false,
+    ): string => {
+      const manualBadge = rec.oneCC ? '★ 1CC' : rec.cleared ? '✓ 通关' : '未通关';
+      const aiBadge = rec.aiOneCC ? '🤖 AI 1CC' : rec.aiCleared ? '🤖 通关' : '未通关';
+      const manualHit = rec.cleared || rec.oneCC;
+      const aiHit = rec.aiCleared || rec.aiOneCC;
+      const cardCls = manualHit ? 'cleared' : aiHit ? 'ai-only' : '';
+      return `
+        <div class="th-rec-card ${cardCls} ${isExtraCard ? 'is-extra' : ''}">
+          <div class="th-rec-head"><span>${title}</span></div>
+          <div class="th-rec-row manual ${manualHit ? 'hit' : ''}">
+            <div class="th-rec-row-top">
+              <span class="rec-tag manual">🎮 手动</span>
+              <span class="${manualHit ? 'gold' : 'muted'}">${manualBadge}</span>
+            </div>
+            <span class="th-rec-score ${rec.hiScore > 0 ? 'gold' : 'muted'}">${rec.hiScore.toLocaleString()}</span>
           </div>
-        `;
-      })
-      .join('');
+          <div class="th-rec-row ai ${aiHit ? 'hit' : ''}">
+            <div class="th-rec-row-top">
+              <span class="rec-tag ai">🤖 AI</span>
+              <span class="${aiHit ? 'cyan' : 'muted'}">${aiBadge}</span>
+            </div>
+            <span class="th-rec-score ${rec.aiHiScore > 0 ? 'cyan' : 'muted'}">${rec.aiHiScore.toLocaleString()}</span>
+          </div>
+        </div>
+      `;
+    };
+    touhouRecordGridEl.innerHTML = [
+      ...TOUHOU_DIFFICULTY_KEYS.map((d) => renderRecordCard(TOUHOU_DIFFICULTIES[d].label, archive.touhouRecords[d], false)),
+      renderRecordCard('★ Extra 7面', archive.touhouExtraRecord, true),
+    ].join('');
 
     // 18 Main + 8 Extra Spell Card Collection + One-Click Lab Practice!
     // Only rebuild DOM when spells/lock state actually changes so 100ms HUD ticks never destroy buttons mid-click!
     const unlocked = isExtraUnlocked();
     const visibleSpells = unlocked ? ALL_TOUHOU_SPELLS_WITH_EXTRA : ALL_TOUHOU_SPELLS;
     const seenSet = new Set(archive.spellsSeen);
-    const capSet = new Set(archive.spellsCaptured);
-    lblSpellBookCount.textContent = `${capSet.size}/${visibleSpells.length}`;
-    const spellRenderKey = `${devUnlockActive ? 1 : 0}|${unlocked ? 1 : 0}|${archive.spellsSeen.join(',')}|${archive.spellsCaptured.join(',')}`;
+    const manualCapSet = new Set(archive.spellsCaptured);
+    const aiCapSet = new Set(archive.aiSpellsCaptured);
+    const manualCount = visibleSpells.filter((sp) => manualCapSet.has(sp.spellId)).length;
+    const aiOnlyCount = visibleSpells.filter((sp) => !manualCapSet.has(sp.spellId) && aiCapSet.has(sp.spellId)).length;
+    lblSpellBookCount.textContent = aiOnlyCount > 0
+      ? `🎮 ${manualCount} / 🤖 ${manualCount + aiOnlyCount} · 共 ${visibleSpells.length}`
+      : `🎮 ${manualCount}/${visibleSpells.length}`;
+    const spellRenderKey = `${devUnlockActive ? 1 : 0}|${unlocked ? 1 : 0}|${archive.spellsSeen.join(',')}|${archive.spellsCaptured.join(',')}|${archive.aiSpellsCaptured.join(',')}`;
     if (spellRenderKey !== lastSpellArchiveRenderKey) {
       lastSpellArchiveRenderKey = spellRenderKey;
       spellArchiveGridEl.innerHTML = '';
       for (const sp of visibleSpells) {
-        const captured = capSet.has(sp.spellId);
-        const seen = captured || seenSet.has(sp.spellId);
+        const manualCap = manualCapSet.has(sp.spellId);
+        const aiCap = aiCapSet.has(sp.spellId);
+        const seen = manualCap || aiCap || seenSet.has(sp.spellId);
         const row = document.createElement('div');
-        row.className = `spell-card-item ${captured ? 'captured' : ''}`;
+        row.className = `spell-card-item ${manualCap ? 'captured' : aiCap ? 'ai-captured' : ''}`;
         const stageTag = sp.isExtra ? (sp.isMidbossPhase ? 'EX 中Boss' : 'EX 隐藏关底') : `Stage ${sp.stageNumber}`;
+        const icon = manualCap ? '★ ' : aiCap ? '🤖 ' : seen ? '◇ ' : '';
+        const statusLabel = manualCap
+          ? (aiCap ? '🎮 手动收取 · 🤖 AI已收' : '🎮 手动无伤收取')
+          : aiCap
+            ? '🤖 AI 观战收取'
+            : seen
+              ? '已遭遇'
+              : '待挑战';
         row.innerHTML = `
           <div class="spell-card-info">
-            <strong>${captured ? '★ ' : seen ? '◇ ' : ''}${sp.spellName}</strong>
-            <span>${stageTag} · ${sp.bossDisplayName} · ${captured ? '已无伤收取' : seen ? '已遭遇' : '待挑战'}</span>
+            <strong>${icon}${sp.spellName}</strong>
+            <span>${stageTag} · ${sp.bossDisplayName} · ${statusLabel}</span>
           </div>
         `;
         if (devUnlockActive) {
@@ -1300,31 +1363,25 @@ function bootstrap(): void {
 
   function syncTouhouArchive(tel: HudTelemetry): void {
     const th = tel.touhou;
-    if (!th || tel.mode !== 'touhou') return;
-    let dirty = false;
+    if (!th || tel.mode !== 'touhou' || th.practiceSpellId !== null) return;
+    if (autoPilotEnabled && startOverlay.classList.contains('hidden')) {
+      touhouRunUsedAi = true;
+    }
     const events = world.drainTouhouArchiveEvents();
-    for (const s of events.seen) {
-      if (!archive.spellsSeen.includes(s)) {
-        archive.spellsSeen.push(s);
-        dirty = true;
-      }
+    const res = recordTouhouProgress(archive, {
+      difficulty: th.difficulty,
+      isExtra: th.isExtra,
+      score: th.score,
+      stagePhase: th.stagePhase,
+      continued: th.continued,
+      usedAi: touhouRunUsedAi,
+      seenSpells: events.seen,
+      capturedSpells: events.captured,
+    });
+    if (res.newlyUnlockedMainClear) {
+      syncDevReleaseUi();
     }
-    for (const s of events.captured) {
-      if (!archive.spellsCaptured.includes(s)) {
-        archive.spellsCaptured.push(s);
-        dirty = true;
-      }
-    }
-    const rec = archive.touhouRecords[th.difficulty];
-    if (th.score > rec.hiScore) {
-      rec.hiScore = th.score;
-      dirty = true;
-    }
-    if (th.stagePhase === 'victory') {
-      if (!rec.cleared) { rec.cleared = true; dirty = true; syncDevReleaseUi(); }
-      if (!th.continued && !rec.oneCC) { rec.oneCC = true; dirty = true; }
-    }
-    if (dirty) saveArchive(archive);
+    if (res.dirty) saveArchive(archive);
   }
 
   function updateHud(tel: HudTelemetry): void {
@@ -1386,11 +1443,13 @@ function bootstrap(): void {
 
     // 3. Touhou Arcade Panel & Overlays
     if (th) {
-      const rec = archive.touhouRecords[th.difficulty];
+      const rec = getTouhouRecordForRun(archive, th.difficulty, th.isExtra);
+      const trackHiScore = touhouRunUsedAi ? rec.aiHiScore : rec.hiScore;
       thDiffBadge.textContent = `东方 · ${th.difficultyLabel}`;
       thStageTitle.textContent = th.practiceSpellId ? `单卡练习 · Stage ${th.stageNumber}` : th.stageTitle;
       thStageSub.textContent = th.stageSubtitle;
-      thHiScoreEl.textContent = formatScore9(Math.max(rec.hiScore, th.score));
+      thHiScoreLabelEl.textContent = touhouRunUsedAi ? 'AI HISCORE' : 'HISCORE';
+      thHiScoreEl.textContent = formatScore9(Math.max(trackHiScore, th.score));
       thScoreEl.textContent = formatScore9(th.score);
       thLivesStars.textContent = '★'.repeat(Math.max(0, th.spareLives)) || '— (最后一条命!)';
       thLifePieces.textContent = `${'●'.repeat(th.lifePieces)}${'○'.repeat(3 - th.lifePieces)} ${th.lifePieces}/3`;
@@ -1452,13 +1511,17 @@ function bootstrap(): void {
 
       const showRes = tel.mode === 'touhou' && (th.stagePhase === 'game_over' || th.stagePhase === 'victory');
       if (showRes) {
-        const resKey = `${th.stagePhase}:${th.stageNumber}:${th.score}:${th.continueCount}`;
+        const resKey = `${th.stagePhase}:${th.stageNumber}:${th.score}:${th.continueCount}:${touhouRunUsedAi ? 1 : 0}`;
         if (resKey !== lastResultModalKey) {
           lastResultModalKey = resKey;
           input.clearAll();
+          const modeTagPrefix = touhouRunUsedAi ? '🤖 AI 观战 · ' : '🎮 手动挑战 · ';
           if (th.stagePhase === 'victory') {
-            thResBadge.textContent = th.endingBadge || (th.continued ? 'ALL CLEAR' : '★ ALL CLEAR · 1CC ★');
-            thResTitle.textContent = th.endingTitle || (th.continued ? '6 面全破关！（续关通关）' : '恭喜一币通关（1CC）！');
+            const baseBadge = th.endingBadge || (th.continued ? 'ALL CLEAR' : '★ ALL CLEAR · 1CC ★');
+            thResBadge.textContent = `${modeTagPrefix}${baseBadge}`;
+            thResTitle.textContent = touhouRunUsedAi
+              ? (th.continued ? '🤖 AI 观战通关（续关）' : (th.isExtra ? '🤖 AI 观战 · Extra 7面一币制霸！' : '🤖 AI 观战 · 6 面一币通关（AI 1CC）！'))
+              : (th.endingTitle || (th.continued ? '6 面全破关！（续关通关）' : '恭喜手动一币通关（1CC）！'));
             if (th.endingLines && th.endingLines.length > 0) {
               thResEnding.innerHTML = th.endingLines.map((line) => `<p>${line}</p>`).join('');
               thResEnding.classList.remove('hidden');
@@ -1467,14 +1530,18 @@ function bootstrap(): void {
             }
             btnThContinue.classList.add('hidden');
           } else {
-            thResBadge.textContent = th.isExtra ? 'GAME OVER · EXTRA 7面' : `GAME OVER · Stage ${th.stageNumber}`;
+            thResBadge.textContent = `${modeTagPrefix}${th.isExtra ? 'GAME OVER · EXTRA 7面' : `GAME OVER · Stage ${th.stageNumber}`}`;
             thResTitle.textContent = '残机耗尽！要续关再战吗？';
             thResEnding.classList.add('hidden');
             btnThContinue.classList.remove('hidden');
           }
           btnThNextStage.classList.add('hidden');
+          const modePillHtml = touhouRunUsedAi
+            ? '<span class="th-res-mode-pill ai">🤖 AI 观战代打（独立计入 AI 档案）</span>'
+            : '<span class="th-res-mode-pill manual">🎮 玩家纯手动（计入手通档案）</span>';
           thResStats.innerHTML = `
-            <div>难度：<strong>${th.difficultyLabel}</strong></div>
+            <div class="th-res-mode-row">通关模式：${modePillHtml}</div>
+            <div>难度：<strong>${th.isExtra ? 'Extra 7面 · 极限' : th.difficultyLabel}</strong></div>
             <div>最终得分：<strong class="gold">${th.score.toLocaleString()}</strong></div>
             <div>符卡收取：<strong class="cyan">${th.spellsCapturedRun} / ${th.spellsSeenRun}</strong></div>
             <div>总擦弹：<strong class="pink">${tel.grazeCount}</strong></div>
@@ -2072,9 +2139,11 @@ function bootstrap(): void {
         const midStages = ALL_TOUHOU_STAGES.filter((s) => s.midboss.characterId === detailChar.id);
         const seenSet = new Set(archive.spellsSeen);
         const capSet = new Set(archive.spellsCaptured);
+        const aiCapSet = new Set(archive.aiSpellsCaptured);
         let bossCodexHtml = '';
         if (bossSpells.length > 0 || midStages.length > 0) {
           const capCount = bossSpells.filter((sp) => capSet.has(sp.spellId)).length;
+          const aiOnlyCapCount = bossSpells.filter((sp) => !capSet.has(sp.spellId) && aiCapSet.has(sp.spellId)).length;
           const roleLabels: string[] = [];
           const mainStage = ALL_TOUHOU_STAGES.find((s) => !s.isExtra && s.bossCharacterId === detailChar.id);
           if (mainStage) roleLabels.push(`Stage ${mainStage.stageNumber} 关底 Boss`);
@@ -2086,19 +2155,24 @@ function bootstrap(): void {
           const chips = bossSpells
             .map((sp) => {
               const isCap = capSet.has(sp.spellId);
+              const isAiCap = aiCapSet.has(sp.spellId);
               const isSeen = seenSet.has(sp.spellId);
               const unlockedExtra = !sp.isExtra || devUnlockActive || isExtraUnlocked();
-              const cls = isCap ? 'captured' : isSeen ? 'seen' : '';
-              const icon = isCap ? '★' : isSeen ? '◇' : '·';
+              const cls = isCap ? 'captured' : isAiCap ? 'ai-captured' : isSeen ? 'seen' : '';
+              const icon = isCap ? '★' : isAiCap ? '🤖' : isSeen ? '◇' : '·';
               const label = unlockedExtra || isSeen ? sp.spellName : '？？？【隐藏 Extra 符卡】';
-              return `<span class="rcp-spell-chip ${cls}" title="${sp.bossDisplayName}">${icon} ${label}</span>`;
+              const tipSuffix = isCap ? '（🎮 手动收取）' : isAiCap ? '（🤖 AI 观战收取）' : '';
+              return `<span class="rcp-spell-chip ${cls}" title="${sp.bossDisplayName}${tipSuffix}">${icon} ${label}</span>`;
             })
             .join('');
+          const capSummary = aiOnlyCapCount > 0
+            ? `收符 🎮${capCount} / 🤖${capCount + aiOnlyCapCount} / ${bossSpells.length}`
+            : `收符 🎮${capCount}/${bossSpells.length}`;
           bossCodexHtml = `
             <div class="rcp-boss-codex">
               <div class="rcp-boss-codex-head">
                 <span>⚔ 敌方登场档案：${roleLabels.join(' · ')}</span>
-                ${bossSpells.length > 0 ? `<span>收符 ${capCount}/${bossSpells.length}</span>` : ''}
+                ${bossSpells.length > 0 ? `<span>${capSummary}</span>` : ''}
               </div>
               ${chips ? `<div class="rcp-spell-list">${chips}</div>` : `<div class="rcp-lore">中 Boss 招牌弹幕：${midStages.map((ms) => ms.midboss.spellTitle).join(' / ')}</div>`}
             </div>
