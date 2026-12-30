@@ -1,17 +1,12 @@
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
-  BEAM_COLUMN,
   BEAM_PULSE_RING,
-  BEAM_REFRACT,
-  BEAM_TELEGRAPH,
   bigAdd,
   bigCompare,
   bigFromNumber,
   bigMulScalar,
-  bigNormalize,
   bigPowBase,
-  bigRatio01,
   bigSub,
   bigToNumber,
   BoundedRing,
@@ -22,21 +17,16 @@ import {
   type CueEvent,
   type RenderSnapshot,
 } from '@danmaku/core';
-import {
-  emitSynergyTeslaBurstFrom,
-  firePrismRefractWeapon,
-  fireTeslaArcWeapon,
-  resolveMergedPrismConfig,
-  resolveMergedTeslaConfig,
-  type BeamCombatHost,
-} from './beams-and-payloads';
+import { type BeamCombatHost } from './beams-and-payloads';
 import {
   damagePlayerForWorld,
   stepWorldCollisions,
   triggerBulletPayloadsForWorld,
 } from './combat-collision';
 import { WaveDirector } from './director';
-import { EvolutionManager, MAX_EVOLUTION_CREDITS } from './evolution';
+import { detonateKamikazeForWorld, stepMotionsForWorld } from './enemy-combat';
+import { EvolutionManager } from './evolution';
+import { buildHudTelemetryForWorld } from './hud-telemetry';
 import {
   PICKUP_BOMB_PIECE,
   PICKUP_GP_ORB,
@@ -50,7 +40,6 @@ import {
 } from './pickups';
 import {
   calcPrestigeReward,
-  clonePrestigeState,
   computePrestigeModifiers,
   createDefaultPrestigeState,
   getPrestigeUpgradeCost,
@@ -60,23 +49,28 @@ import {
   type PrestigeUpgradeKey,
 } from './prestige';
 import {
-  ENEMY_TRAIT_AURA_HASTE,
-  ENEMY_TRAIT_BLINK_STEP,
-  ENEMY_TRAIT_BOSS_RITUALS,
+  chooseAscendedRewardForWorld,
+  chooseEvolutionForWorld,
+  exportSaveStateForWorld,
+  hasImportantEvolutionPendingForWorld,
+  importSaveStateForWorld,
+  manualUpgradeSignatureForWorld,
+  manualUpgradeWeaponForWorld,
+  MAX_ASCENDED_WEAPONS,
+  openBossAscendedCeremonyForWorld,
+  openEvolutionModalForWorld,
+  stepProgressionAndAutoGrowthForWorld,
+} from './progression-save';
+import {
   ENEMY_TRAIT_KAMIKAZE_BURST,
   ENEMY_TRAIT_ORBIT_GUARD,
-  ENEMY_TRAIT_PORTAL_SUMMON,
   ENEMY_TRAIT_REFLECT_CYCLE,
-  ENEMY_TRAIT_SNIPER_TELEGRAPH,
   ENEMY_TRAIT_SPLIT_ON_DEATH,
   type CompiledCatalog,
 } from './registries';
 import { publishWorldSnapshot, shiftHexHue } from './snapshot-publisher';
 import {
-  ANCHOR_MAGIC_SIGIL,
   ANCHOR_PRISM_CRYSTAL,
-  ANCHOR_SINGULARITY,
-  ANCHOR_TESLA_COIL,
   AnchorTable,
   BEAM_FLAG_HOSTILE_LETHAL,
   BeamTable,
@@ -84,7 +78,6 @@ import {
   BFLAG_CANCEL_HOSTILE,
   BFLAG_GROW_RADIUS,
   BFLAG_RETURN_BUFF,
-  BFLAG_SONIC_AMPLIFIED,
   BulletTable,
   EnemyTable,
 } from './tables';
@@ -98,8 +91,6 @@ import {
   proceedNextTouhouStageForWorld,
   spawnTouhouBossForWorld,
   stepSharedPickupsForWorld,
-  stepTouhouBossTickForWorld,
-  stepTouhouMidbossTickForWorld,
   stepTouhouOptionsForWorld,
   stepTouhouPlayerFireForWorld,
   stepTouhouStageDirectorForWorld,
@@ -110,7 +101,6 @@ import {
   EXTRA_TOUHOU_STAGE_INDEX,
   findSpellById,
   getTouhouStageScript,
-  resolveTouhouEndingScript,
   resolveTouhouPreFightDialogue,
   ROSTER_CHARACTER_IDS,
   rosterSpriteSlot,
@@ -126,19 +116,18 @@ import type {
   AutoPlayPreset,
   BuffStrategy,
   CharacterCombatDef,
-  EmitterContext,
   EvolutionChoiceCard,
   EvolutionMode,
   GameMode,
-  HudCharacterSignatureState,
-  HudSynergyState,
+  GameSaveState,
   HudTelemetry,
-  HudWeaponState,
   LabRuleSim,
-  TouhouHudState,
+  WeaponBranchDef,
 } from './types';
-
-const MAX_ASCENDED_WEAPONS = 4;
+import {
+  resolveMergedOrbitalConfig as resolveMergedOrbitalConfigHelper,
+  stepWeaponsAndAnchorsForWorld,
+} from './weapon-systems';
 
 const FALLBACK_CHARACTER_DEF: CharacterCombatDef = {
   id: 'deepseek',
@@ -208,7 +197,7 @@ export interface WorldConfig {
   readonly beamCapacity?: number;
 }
 
-interface WeaponRuntimeState {
+export interface WeaponRuntimeState {
   owned: boolean;
   enabled: boolean;
   level: number;
@@ -254,12 +243,12 @@ export class GameWorld {
 
   // Character Signature Main Weapon (Incremental v3 Slot 0, always active!)
   signatureLevel = 1;
-  private signatureCooldown = 0;
-  private signatureVolleyCount = 0;
-  private signatureDmgM = 0;
-  private signatureDmgE = 0;
-  private lastSignatureCdTicks = 16;
-  private lastSignatureOverflowMul = 1.0;
+  /** @internal */ signatureCooldown = 0;
+  /** @internal */ signatureVolleyCount = 0;
+  /** @internal */ signatureDmgM = 0;
+  /** @internal */ signatureDmgE = 0;
+  /** @internal */ lastSignatureCdTicks = 16;
+  /** @internal */ lastSignatureOverflowMul = 1.0;
 
   // Graze & Overdrive Ritual + Return-Boomerang Resonance Buff
   grazeCount = 0;
@@ -284,7 +273,7 @@ export class GameWorld {
   prestige: PrestigeState = createDefaultPrestigeState();
   touhou: TouhouRuntimeState = createInitialTouhouState('normal');
   /** @internal */ touhouShotCd = 0;
-  private runMilestonesCleared = 0;
+  /** @internal */ runMilestonesCleared = 0;
   totalKills = 0;
   level = 1;
   xp = 0;
@@ -297,7 +286,7 @@ export class GameWorld {
   autoPlayPreset: AutoPlayPreset = 'core_carry';
   autoEvolutionMode: EvolutionMode = 'important';
   buffStrategy: BuffStrategy = 'offense';
-  private lastImportantModalTick = -9999;
+  /** @internal */ lastImportantModalTick = -9999;
   pendingAscendedChoices: readonly EvolutionChoiceCard[] | null = null;
   momentumStreak = 0;
   lastAutoPurchaseText = '等待首笔自动投资…';
@@ -306,7 +295,7 @@ export class GameWorld {
   readonly director = new WaveDirector();
   readonly evolution = new EvolutionManager();
   /** @internal */ activeBossRow = -1;
-  private activeEliteCount = 0;
+  /** @internal */ activeEliteCount = 0;
   milestoneBonusMult = 1.0;
   spellBannerText = '';
   spellBannerTicks = 0;
@@ -318,10 +307,10 @@ export class GameWorld {
 
   // Weapon runtime array & per-weapon cumulative BigNum damage tracking
   /** @internal */ readonly weaponStates: WeaponRuntimeState[];
-  private readonly weaponLastEffectiveCd: Float32Array;
-  private readonly weaponDmgM: Float64Array;
-  private readonly weaponDmgE: Int32Array;
-  private readonly activeSynergies: boolean[];
+  /** @internal */ readonly weaponLastEffectiveCd: Float32Array;
+  /** @internal */ readonly weaponDmgM: Float64Array;
+  /** @internal */ readonly weaponDmgE: Int32Array;
+  /** @internal */ readonly activeSynergies: boolean[];
 
   // Career stats & cleared milestone badges (50/100/150/200...)
   maxDepthReached = 1;
@@ -426,7 +415,7 @@ export class GameWorld {
     return Math.min(MAX_ASCENDED_WEAPONS, this.runMilestonesCleared);
   }
 
-  private countEquippedBySlotClass(slotClass: 'sub' | 'ascended'): number {
+  /** @internal */ countEquippedBySlotClass(slotClass: 'sub' | 'ascended'): number {
     let count = 0;
     for (let i = 0; i < this.catalog.weapons.length; i++) {
       const st = this.weaponStates[i]!;
@@ -437,7 +426,7 @@ export class GameWorld {
     return count;
   }
 
-  private getWeaponLockReason(idx: number): string | undefined {
+  /** @internal */ getWeaponLockReason(idx: number): string | undefined {
     if (this.mode !== 'arcade') return undefined;
     const def = this.catalog.weapons[idx]!;
     const st = this.weaponStates[idx]!;
@@ -906,129 +895,24 @@ export class GameWorld {
     this.autoPlayPreset = preset;
   }
 
-  private computeSignatureCost(level: number, out: BigNum): void {
-    bigPowBase(1.22, Math.max(0, level - 1), out);
-    bigMulScalar(out.m, out.e, 16, out);
-  }
-
-  private computeWeaponLevelCost(level: number, out: BigNum): void {
-    bigPowBase(1.22, Math.max(0, level - 1), out);
-    bigMulScalar(out.m, out.e, 18, out);
-  }
-
   /** Manually spend GP to upgrade the active Character Signature Main Weapon! */
   manualUpgradeSignature(times = 1): number {
-    if (this.mode !== 'arcade') return 0;
-    let gained = 0;
-    for (let k = 0; k < times; k++) {
-      this.computeSignatureCost(this.signatureLevel, this.tmpA);
-      if (bigCompare(this.gp.m, this.gp.e, this.tmpA.m, this.tmpA.e) < 0) break;
-      bigSub(this.gp.m, this.gp.e, this.tmpA.m, this.tmpA.e, this.gp);
-      this.signatureLevel++;
-      gained++;
-    }
-    if (gained > 0) {
-      const ch = this.getActiveCharacter();
-      this.lastAutoPurchaseText = `手动升级 · ★${ch.incremental.signatureShortName} → Lv.${this.signatureLevel}`;
-      this.cues.push({ kind: 'sfx.upgrade_chime', x: this.playerX, y: this.playerY, radius: 0, color: ch.themeColor, intensity: 0.95, priority: 1 });
-    }
-    return gained;
+    return manualUpgradeSignatureForWorld(this, times);
   }
 
   /** Manually spend GP to unlock or upgrade a Sub / Ascended weapon in Incremental Mode! */
   manualUpgradeWeapon(weaponId: string, times = 1): number {
-    if (this.mode !== 'arcade') return 0;
-    const idx = this.catalog.weaponById.get(weaponId);
-    if (idx === undefined) return 0;
-    const def = this.catalog.weapons[idx]!;
-    const st = this.weaponStates[idx]!;
-    let gained = 0;
-
-    if (!st.owned) {
-      if (this.getWeaponLockReason(idx)) return 0;
-      bigFromNumber(def.unlockCost, this.tmpA);
-      if (bigCompare(this.gp.m, this.gp.e, this.tmpA.m, this.tmpA.e) < 0) return 0;
-      bigSub(this.gp.m, this.gp.e, this.tmpA.m, this.tmpA.e, this.gp);
-      st.owned = true;
-      st.enabled = true;
-      st.level = 1;
-      if (this.targetWeaponIdx === idx) this.targetWeaponIdx = -1;
-      gained++;
-      this.recomputeSynergies();
-      this.lastAutoPurchaseText = `手动解锁 · ${def.shortName}`;
-      this.cues.push({ kind: 'sfx.upgrade_chime', x: this.playerX, y: this.playerY, radius: 0, color: def.colorHex, intensity: 1.05, priority: 1 });
-      return gained;
-    }
-
-    for (let k = 0; k < times; k++) {
-      this.computeWeaponLevelCost(st.level, this.tmpA);
-      if (bigCompare(this.gp.m, this.gp.e, this.tmpA.m, this.tmpA.e) < 0) break;
-      bigSub(this.gp.m, this.gp.e, this.tmpA.m, this.tmpA.e, this.gp);
-      st.level++;
-      gained++;
-    }
-    if (gained > 0) {
-      this.recomputeSynergies();
-      this.lastAutoPurchaseText = `手动升级 · ${def.shortName} → Lv.${st.level}`;
-      this.cues.push({ kind: 'sfx.upgrade_chime', x: this.playerX, y: this.playerY, radius: 0, color: def.colorHex, intensity: 0.9, priority: 1 });
-    }
-    return gained;
+    return manualUpgradeWeaponForWorld(this, weaponId, times);
   }
 
   /** Builds a celebratory 3-choice Ascended Weapon Ceremony when defeating a 50/100/150/200 Boss! */
   private openBossAscendedCeremony(): boolean {
-    const candidates: EvolutionChoiceCard[] = [];
-    for (let i = 0; i < this.catalog.weapons.length; i++) {
-      const w = this.catalog.weapons[i]!;
-      if ((w.slotClass ?? 'sub') !== 'ascended') continue;
-      if (this.weaponStates[i]!.owned) continue;
-      const cdSec = ((w.ascendedBaseCdTicks ?? 230) / 60).toFixed(1);
-      candidates.push({
-        choiceId: `ascended:${w.id}`,
-        kind: 'ascended_unlock',
-        title: `★ 进阶重装 · ${w.name}`,
-        tag: `低频大招 ${cdSec}s · 免费入槽`,
-        description: w.description,
-        colorHex: w.colorHex,
-        weaponId: w.id,
-      });
-    }
-    if (candidates.length === 0) return false;
-    const rng = this.rng.stream('evolution');
-    const picked: EvolutionChoiceCard[] = [];
-    while (picked.length < 3 && candidates.length > 0) {
-      const idx = rng.int(0, candidates.length - 1);
-      picked.push(candidates.splice(idx, 1)[0]!);
-    }
-    this.pendingAscendedChoices = picked;
-    this.paused = true;
-    return true;
+    return openBossAscendedCeremonyForWorld(this);
   }
 
   /** Equips the player's chosen Ascended Ultimate from the Boss Ceremony for FREE and resumes combat! */
   chooseAscendedReward(index: number): boolean {
-    if (!this.pendingAscendedChoices || index < 0 || index >= this.pendingAscendedChoices.length) return false;
-    const card = this.pendingAscendedChoices[index]!;
-    this.pendingAscendedChoices = null;
-    this.paused = false;
-    if (card.weaponId) {
-      const wIdx = this.catalog.weaponById.get(card.weaponId);
-      if (wIdx !== undefined) {
-        const st = this.weaponStates[wIdx]!;
-        const prestigeMods = computePrestigeModifiers(this.prestige);
-        st.owned = true;
-        st.enabled = true;
-        st.level = Math.max(st.level, 1 + prestigeMods.startWeaponLevelBonus);
-        st.branchMask = st.branchMask || 1;
-        st.cooldown = 18; // Dramatic immediate debut volley!
-        this.recomputeSynergies();
-        const def = this.catalog.weapons[wIdx]!;
-        this.lastAutoPurchaseText = `★ 进阶入槽 · ${def.shortName}`;
-        this.cues.push({ kind: 'sfx.extend_fanfare', x: this.playerX, y: this.playerY, radius: 0, color: def.colorHex, intensity: 1.2, priority: 0 });
-        this.cues.push({ kind: 'vfx.float_text', x: this.playerX, y: this.playerY - 60, radius: 0, color: 0xfef08a, intensity: 1.35, priority: 0, label: `★ 装备进阶重装: ${def.shortName}!` });
-      }
-    }
-    return true;
+    return chooseAscendedRewardForWorld(this, index);
   }
 
   setAutoEvolutionMode(mode: EvolutionMode): void {
@@ -1039,54 +923,18 @@ export class GameWorld {
     this.buffStrategy = strategy;
   }
 
-  private buildEvolutionWeaponSnapshots() {
-    return this.catalog.weapons.map((w, i) => ({
-      id: w.id,
-      owned: this.weaponStates[i]!.owned,
-      level: this.weaponStates[i]!.level,
-      branchMask: this.weaponStates[i]!.branchMask,
-    }));
-  }
-
   hasImportantEvolutionPending(): boolean {
-    if (this.mode !== 'arcade' || this.evolution.credits <= 0 || this.evolution.pendingChoices !== null) {
-      return false;
-    }
-    if (this.tick - this.lastImportantModalTick < 900) return false;
-    return this.evolution.hasUnlockableBranch(this.catalog, this.buildEvolutionWeaponSnapshots());
+    return hasImportantEvolutionPendingForWorld(this);
   }
 
   /** Open the 3-choice Evolution modal (pauses simulation cleanly unless pauseGame is false). */
   openEvolutionModal(grantSandboxCredit = false, pauseGame = true): boolean {
-    if (grantSandboxCredit && this.evolution.credits <= 0) {
-      this.evolution.grantCredit(1);
-    }
-    const snaps = this.buildEvolutionWeaponSnapshots();
-    const opened = this.evolution.openOffer(this.catalog, snaps, this.rng.stream('evolution'));
-    if (opened && pauseGame) {
-      this.paused = true;
-      this.lastImportantModalTick = this.tick;
-    }
-    return opened;
+    return openEvolutionModalForWorld(this, grantSandboxCredit, pauseGame);
   }
 
   /** Select one of the 3 evolution choices (0, 1, or 2) and resume combat. */
   chooseEvolution(index: number): boolean {
-    const picked = this.evolution.applyChoice(index, (weaponId, branchIndex) => {
-      this.unlockWeaponBranch(weaponId, branchIndex, false);
-    });
-    if (!picked) return false;
-    this.cues.push({
-      kind: 'sfx.upgrade_chime',
-      x: this.playerX,
-      y: this.playerY,
-      radius: 0,
-      color: picked.colorHex,
-      intensity: 1.15,
-      priority: 0,
-    });
-    this.paused = false;
-    return true;
+    return chooseEvolutionForWorld(this, index);
   }
 
   spawnSandboxFormation(
@@ -1122,138 +970,13 @@ export class GameWorld {
   }
 
   /** Export clean JSON-safe Endless Arcade save state for localStorage persistence. */
-  exportSaveState(): import('./types').GameSaveState {
-    return {
-      version: 1,
-      savedAtMs: Date.now(),
-      playerCharacterId: this.playerCharacterId,
-      signatureLevel: this.signatureLevel,
-      runMilestonesCleared: this.runMilestonesCleared,
-      depth: this.depth,
-      level: this.level,
-      xp: this.xp,
-      xpNext: this.xpNext,
-      gp: { m: this.gp.m, e: this.gp.e },
-      totalKills: this.totalKills,
-      milestoneBonusMult: this.milestoneBonusMult,
-      momentumStreak: this.momentumStreak,
-      farmCurrentDepth: this.farmCurrentDepth,
-      grazeCount: this.grazeCount,
-      overdriveEnergy: this.overdriveEnergy,
-      prestige: clonePrestigeState(this.prestige),
-      autoPlayPreset: this.autoPlayPreset,
-      autoEvolutionMode: this.autoEvolutionMode,
-      buffStrategy: this.buffStrategy,
-      autoOverdrive: this.autoOverdrive,
-      targetWeaponId: this.targetWeaponIdx >= 0 ? (this.catalog.weapons[this.targetWeaponIdx]?.id ?? null) : null,
-      career: {
-        maxDepthReached: this.mode === 'sandbox' ? this.maxDepthReached : Math.max(this.maxDepthReached, this.depth),
-        maxGrazeCount: this.mode === 'sandbox' ? this.maxGrazeCount : Math.max(this.maxGrazeCount, this.grazeCount),
-        totalKillsAllTime: this.mode === 'sandbox' ? this.totalKillsAllTime : Math.max(this.totalKillsAllTime, this.totalKills),
-        milestonesCleared: Array.from(this.milestonesCleared).sort((a, b) => a - b),
-      },
-      weapons: this.catalog.weapons.map((w, i) => ({
-        id: w.id,
-        owned: this.weaponStates[i]!.owned,
-        enabled: this.weaponStates[i]!.enabled,
-        level: this.weaponStates[i]!.level,
-        branchMask: this.weaponStates[i]!.branchMask,
-      })),
-      evolution: {
-        credits: this.evolution.credits,
-        totalEarned: this.evolution.totalEarned,
-        buffs: this.evolution.getBuffSummary(),
-      },
-    };
+  exportSaveState(): GameSaveState {
+    return exportSaveStateForWorld(this);
   }
 
   /** Restore an Endless Arcade save snapshot safely (validates fields & resets arena cleanly). */
-  importSaveState(save: import('./types').GameSaveState): boolean {
-    if (!save || save.version !== 1 || !Number.isFinite(save.depth) || save.depth < 1) return false;
-    if (save.playerCharacterId) this.setPlayerCharacter(save.playerCharacterId);
-    this.reset('arcade');
-    this.depth = Math.max(1, Math.floor(save.depth));
-    this.signatureLevel = Math.max(1, Math.floor(save.signatureLevel || Math.max(1, Math.floor(save.depth / 2))));
-    this.runMilestonesCleared = Math.max(
-      0,
-      Math.floor(save.runMilestonesCleared ?? Math.floor((this.depth - 1) / 50)),
-    );
-    this.level = Math.max(1, Math.floor(save.level || 1));
-    this.xp = Math.max(0, Number.isFinite(save.xp) ? save.xp : 0);
-    this.xpNext = Math.max(20, Number.isFinite(save.xpNext) ? save.xpNext : 35);
-    if (save.gp && Number.isFinite(save.gp.m) && Number.isFinite(save.gp.e)) {
-      bigNormalize(Math.max(0, save.gp.m), Math.trunc(save.gp.e), this.gp);
-    }
-    this.totalKills = Math.max(0, Math.floor(save.totalKills || 0));
-    this.milestoneBonusMult = Math.max(1, Number.isFinite(save.milestoneBonusMult) ? save.milestoneBonusMult : 1);
-    this.momentumStreak = Math.max(0, Math.min(10, Math.floor(save.momentumStreak || 0)));
-    this.farmCurrentDepth = !!save.farmCurrentDepth;
-    if (Number.isFinite(save.grazeCount)) this.grazeCount = Math.max(0, Math.floor(save.grazeCount!));
-    if (Number.isFinite(save.overdriveEnergy)) this.overdriveEnergy = Math.max(0, Math.min(100, save.overdriveEnergy!));
-    if (save.prestige) {
-      const maxLvl = (key: import('./prestige').PrestigeUpgradeKey): number =>
-        PRESTIGE_UPGRADE_DEFS.find((d) => d.key === key)?.maxLevel ?? 0;
-      const clampUpg = (key: import('./prestige').PrestigeUpgradeKey, val: unknown): number =>
-        Math.max(0, Math.min(maxLvl(key), Math.floor(Number(val) || 0)));
-      this.prestige = {
-        shards: Math.max(0, Math.floor(save.prestige.shards || 0)),
-        totalShardsEarned: Math.max(0, Math.floor(save.prestige.totalShardsEarned || 0)),
-        rebirthCount: Math.max(0, Math.floor(save.prestige.rebirthCount || 0)),
-        upgrades: {
-          gp_gain: clampUpg('gp_gain', save.prestige.upgrades?.gp_gain),
-          start_level: clampUpg('start_level', save.prestige.upgrades?.start_level),
-          hit_tolerance: clampUpg('hit_tolerance', save.prestige.upgrades?.hit_tolerance),
-          collect_bonus: clampUpg('collect_bonus', save.prestige.upgrades?.collect_bonus),
-          ceasefire_recovery: clampUpg('ceasefire_recovery', save.prestige.upgrades?.ceasefire_recovery),
-        },
-      };
-    }
-    this.autoPlayPreset = save.autoPlayPreset || 'prism_tesla';
-    this.autoEvolutionMode = save.autoEvolutionMode || 'important';
-    this.buffStrategy = save.buffStrategy || 'offense';
-    this.autoOverdrive = save.autoOverdrive ?? true;
-    this.targetWeaponIdx = save.targetWeaponId ? (this.catalog.weaponById.get(save.targetWeaponId) ?? -1) : -1;
-
-    if (Array.isArray(save.weapons)) {
-      for (const ws of save.weapons) {
-        const idx = this.catalog.weaponById.get(ws.id);
-        if (idx === undefined) continue;
-        const st = this.weaponStates[idx]!;
-        st.owned = !!ws.owned;
-        st.enabled = !!ws.enabled;
-        st.level = Math.max(1, Math.floor(ws.level || 1));
-        st.branchMask = Math.max(0, Math.trunc(ws.branchMask || 0));
-      }
-    }
-
-    if (save.evolution) {
-      this.evolution.credits = Math.max(0, Math.min(MAX_EVOLUTION_CREDITS, Math.floor(save.evolution.credits || 0)));
-      this.evolution.totalEarned = Math.max(0, Math.floor(save.evolution.totalEarned || 0));
-      const b = save.evolution.buffs;
-      if (b) {
-        this.evolution.buffs.damageStacks = Math.max(0, Math.floor(b.damageStacks || 0));
-        this.evolution.buffs.fireRateStacks = Math.max(0, Math.floor(b.fireRateStacks || 0));
-        this.evolution.buffs.shieldStacks = Math.max(0, Math.floor(b.shieldStacks || 0));
-        this.evolution.buffs.grazeOverdriveStacks = Math.max(0, Math.floor(b.grazeOverdriveStacks || 0));
-        this.evolution.buffs.beamSplitStacks = Math.max(0, Math.floor(b.beamSplitStacks || 0));
-      }
-    }
-
-    if (save.career) {
-      this.maxDepthReached = Math.max(this.maxDepthReached, Math.floor(save.career.maxDepthReached || this.depth));
-      this.maxGrazeCount = Math.max(this.maxGrazeCount, Math.floor(save.career.maxGrazeCount || 0));
-      this.totalKillsAllTime = Math.max(this.totalKillsAllTime, Math.floor(save.career.totalKillsAllTime || this.totalKills));
-      if (Array.isArray(save.career.milestonesCleared)) {
-        for (const m of save.career.milestonesCleared) {
-          if (Number.isFinite(m) && m > 0) this.milestonesCleared.add(Math.floor(m));
-        }
-      }
-    }
-
-    this.invulnTicks = 60;
-    this.lastAutoPurchaseText = `已恢复第 ${this.depth} 层进度`;
-    this.recomputeSynergies();
-    return true;
+  importSaveState(save: GameSaveState): boolean {
+    return importSaveStateForWorld(this, save);
   }
 
   private makeDirectorApi() {
@@ -1520,716 +1243,14 @@ export class GameWorld {
   }
 
   private stepWeaponsAndAnchors(): void {
-    // Touhou Mode: Fixed-number 1.00–4.00 Power + High/Low Shift Options firing!
-    if (this.isTouhouRulesActive()) {
-      if (this.touhou.respawnFlyTicks === 0 && this.touhou.stagePhase !== 'dialogue' && this.touhou.stagePhase !== 'stage_clear') {
-        this.stepTouhouPlayerFire();
-      }
-      this.stepAnchors(this.makeBeamHost());
-      return;
-    }
-
-    // Incremental v2: Ceasefire pauses all weapon fire until recovery!
-    if (this.ceasefireTicks > 0) {
-      this.stepAnchors(this.makeBeamHost());
-      return;
-    }
-
-    const debuffDmgMul = Math.max(0.40, 1.0 - this.hitWarnCount * 0.10);
-    const moonFireMul = this.moonBuffTicks > 0 ? 1.15 : 1.0;
-    const moonDmgMul = this.moonBuffTicks > 0 ? 1.20 : 1.0;
-    const overdriveFireMul = (this.overdriveTicks > 0 ? (this.mode === 'sandbox' ? 1.8 : 1.35) : 1.0)
-      * this.evolution.getFireRateMultiplier()
-      * moonFireMul;
-    const overdriveDmgMul = this.overdriveTicks > 0 ? (this.mode === 'sandbox' ? 1.45 : 1.35) : 1.0;
-    const grazeDmgMul = (1.0 + (this.grazeMult - 1.0) * 0.40)
-      * this.evolution.getDamageMultiplier()
-      * this.milestoneBonusMult
-      * moonDmgMul
-      * debuffDmgMul;
-    const beamHost = this.makeBeamHost();
-
-    // 4.0 Character Signature Main Weapon (Incremental Mode Slot 0 — always active, defines character identity!)
-    if (this.mode === 'arcade') {
-      this.stepSignatureMainWeapon(overdriveFireMul, grazeDmgMul * overdriveDmgMul);
-    }
-
-    for (let wIdx = 0; wIdx < this.catalog.weapons.length; wIdx++) {
-      const st = this.weaponStates[wIdx]!;
-      if (!st.owned || !st.enabled) continue;
-      const def = this.catalog.weapons[wIdx]!;
-      const primaryKind = def.branches[0]?.attackKind;
-      if (!primaryKind) continue;
-
-      const isAscendedInArcade = this.mode === 'arcade' && (def.slotClass ?? 'sub') === 'ascended';
-      const levelSpeedDecay = Math.pow(0.975, Math.min(30, st.level - 1));
-      const baseInterval = isAscendedInArcade ? (def.ascendedBaseCdTicks ?? 230) : def.fireIntervalTicks;
-      const hardMinCd = isAscendedInArcade
-        ? (def.ascendedMinCdTicks ?? 175)
-        : (this.mode === 'sandbox' ? def.minFireIntervalTicks : Math.max(def.minFireIntervalTicks, 10));
-      const rawCd = (baseInterval * levelSpeedDecay) / Math.max(0.5, overdriveFireMul);
-      const actualCd = Math.max(hardMinCd, Math.round(rawCd));
-      const overflowRateDmgMul = rawCd < hardMinCd ? Math.min(3.2, hardMinCd / Math.max(1, rawCd)) : 1.0;
-      const ascendedImpactMul = isAscendedInArcade ? (def.ascendedImpactMul ?? 4.2) : 1.0;
-      this.weaponLastEffectiveCd[wIdx] = actualCd;
-
-      // Compute BigNum weapon damage = base * growth^(lv-1) * grazeDmgMul * overdriveDmgMul * overflowRateDmgMul * ascendedImpactMul
-      bigPowBase(def.damageGrowthPerLevel, st.level - 1, this.tmpA);
-      bigMulScalar(
-        this.tmpA.m,
-        this.tmpA.e,
-        def.baseDamage * grazeDmgMul * overdriveDmgMul * overflowRateDmgMul * ascendedImpactMul,
-        this.tmpA,
-      );
-      const dmgM = this.tmpA.m;
-      const dmgE = this.tmpA.e;
-
-      // Handle Orbital Ring continuously (merges ALL unlocked branches!)
-      if (primaryKind === 'orbital_ring') {
-        const mergedOrb = this.resolveMergedOrbitalConfig(def.branches, st.branchMask);
-        if (mergedOrb) this.stepOrbitalWeapon(wIdx, st, mergedOrb, dmgM, dmgE);
-        continue;
-      }
-
-      // Deploy Prism Relay Crystals / High-Voltage Arc Coils if any unlocked branch enables them!
-      if (primaryKind === 'prism_refract') {
-        const pCfg = resolveMergedPrismConfig(def.branches, st.branchMask);
-        if (pCfg?.deployRelayTowers) {
-          st.deployTimer--;
-          if (st.deployTimer <= 0) {
-            st.deployTimer = isAscendedInArcade ? 260 : 175;
-            const rng = this.rng.stream('deploy');
-            this.spawnAnchor(
-              ANCHOR_PRISM_CRYSTAL,
-              Math.max(120, Math.min(ARENA_WIDTH - 120, this.playerX + rng.range(-230, 230))),
-              Math.max(220, Math.min(ARENA_HEIGHT - 260, this.playerY - rng.range(120, 320))),
-              32, 420, 60, 0xf59e0b, dmgM, dmgE, wIdx, 0, 1,
-            );
-          }
-        }
-      }
-      if (primaryKind === 'tesla_arc') {
-        const tCfg = resolveMergedTeslaConfig(def.branches, st.branchMask);
-        if (tCfg?.deployCoils) {
-          st.deployTimer--;
-          if (st.deployTimer <= 0) {
-            st.deployTimer = isAscendedInArcade ? 250 : 165;
-            const rng = this.rng.stream('deploy');
-            this.spawnAnchor(
-              ANCHOR_TESLA_COIL,
-              Math.max(110, Math.min(ARENA_WIDTH - 110, this.playerX + rng.range(-250, 250))),
-              Math.max(200, Math.min(ARENA_HEIGHT - 240, this.playerY - rng.range(140, 340))),
-              36, 450, 45, 0x38bdf8, dmgM, dmgE, wIdx, 0, 1,
-            );
-          }
-        }
-      }
-
-      // True 1-tick decrement: rate multipliers NEVER pierce hard visual cooldown floor!
-      if (st.cooldown > 0) {
-        st.cooldown -= 1;
-        continue;
-      }
-
-      let fired = false;
-      if (primaryKind === 'prism_refract') {
-        fired = firePrismRefractWeapon(beamHost, this.playerX, this.playerY - 16, st.level, dmgM, dmgE, wIdx, def.branches, st.branchMask);
-      } else if (primaryKind === 'tesla_arc') {
-        fired = fireTeslaArcWeapon(beamHost, this.playerX, this.playerY - 14, st.level, dmgM, dmgE, wIdx, def.branches, st.branchMask);
-      } else if (primaryKind === 'singularity') {
-        const sc = this.resolveMergedSingularityConfig(def.branches, st.branchMask);
-        if (sc) {
-          const target = this.findNearestEnemy(this.playerX, this.playerY, 1300);
-          const sx = target ? target.x : this.playerX;
-          const sy = target ? target.y : Math.max(240, this.playerY - 360);
-          const rad = sc.radius + Math.min(90, (st.level - 1) * 4.5);
-          this.spawnAnchor(
-            ANCHOR_SINGULARITY, sx, sy, rad, sc.durationTicks, sc.dotIntervalTicks,
-            0xe0f2fe, dmgM, dmgE, wIdx, sc.pullForce, sc.burstMul, sc.cancelEnemyBullets ? 1 : 0,
-          );
-          fired = true;
-        }
-      } else if (primaryKind === 'pulse_wave') {
-        const pc = this.resolveMergedPulseConfig(def.branches, st.branchMask);
-        if (pc) {
-          fired = this.firePulseWaveWeapon(wIdx, st, pc, dmgM, dmgE);
-        }
-      } else if (primaryKind === 'bullet_emitter') {
-        const mask = st.branchMask || 1;
-        if (this.mode === 'sandbox') {
-          // Lab Sandbox: fire ALL unlocked branches simultaneously for full showcase
-          for (let b = 0; b < def.branches.length; b++) {
-            if ((mask & (1 << b)) === 0) continue;
-            if (this.fireEmitterWeapon(wIdx, st, def.branches[b]!, dmgM, dmgE, def.sfxCue)) {
-              fired = true;
-            }
-          }
-        } else {
-          // Incremental v3: crisp visual cadence! Fire primary branch + alternate extra branches with +22% synergy dmg
-          const unlocked: number[] = [];
-          for (let b = 0; b < def.branches.length; b++) {
-            if ((mask & (1 << b)) !== 0) unlocked.push(b);
-          }
-          if (unlocked.length === 0) unlocked.push(0);
-          const branchBonusMul = 1 + Math.max(0, unlocked.length - 1) * 0.22;
-          const pickedBranchIdx = unlocked[st.volleyCount % unlocked.length]!;
-          if (this.fireEmitterWeapon(wIdx, st, def.branches[pickedBranchIdx]!, dmgM * branchBonusMul, dmgE, def.sfxCue)) {
-            fired = true;
-          }
-        }
-        // Highlight Special: 「极彩·究极星芒炮」 — Star Kaleidoscope converges familiars every 4th/5th volley into a full-screen rainbow mega-column!
-        const megaEvery = isAscendedInArcade ? 2 : 5;
-        if (fired && def.id === 'weapon.star_kaleidoscope' && st.volleyCount > 0 && st.volleyCount % megaEvery === 0 && (st.level >= 5 || (mask & 2) !== 0)) {
-          this.fireStarMegaBeam(wIdx, dmgM, dmgE);
-        }
-      }
-
-      st.cooldown = fired ? actualCd : 12;
-      if (fired) st.volleyCount++;
-    }
-
-    // Update deployed battlefield anchors (Singularities, Tesla Coils, Prism Crystals)
-    this.stepAnchors(beamHost);
-  }
-
-  /** Fires the active character's Exclusive Signature Main Weapon in Incremental Mode (Slot 0). */
-  private stepSignatureMainWeapon(rateMul: number, totalDmgMul: number): void {
-    const ch = this.getActiveCharacter();
-    const sig = ch.incremental;
-    const levelSpeedDecay = Math.pow(0.975, Math.min(28, this.signatureLevel - 1));
-    const rawCd = (sig.fireIntervalTicks * levelSpeedDecay) / Math.max(0.5, rateMul);
-    const actualCd = Math.max(sig.hardMinCdTicks, Math.round(rawCd));
-    const overflowMul = rawCd < sig.hardMinCdTicks ? Math.min(3.2, sig.hardMinCdTicks / Math.max(1, rawCd)) : 1.0;
-    this.lastSignatureCdTicks = actualCd;
-    this.lastSignatureOverflowMul = overflowMul;
-
-    if (this.signatureCooldown > 0) {
-      this.signatureCooldown -= 1;
-      return;
-    }
-
-    const emitterIdx = this.catalog.emitterById.get(sig.emitterId) ?? -1;
-    const bulletIdx = this.catalog.bulletById.get(sig.bulletId) ?? -1;
-    if (emitterIdx < 0 || bulletIdx < 0) return;
-
-    const isCritVolley = sig.passiveKind === 'crit_cadence' && (this.signatureVolleyCount % 4 === 3);
-    const critMul = isCritVolley ? 1.8 : 1.0;
-    if (isCritVolley) {
-      this.cues.push({
-        kind: 'vfx.spark_burst',
-        x: this.playerX,
-        y: this.playerY - 18,
-        radius: 26,
-        color: ch.secondaryColor,
-        intensity: 0.72,
-        priority: 2,
-      });
-    }
-    bigPowBase(sig.damageGrowthPerLevel, this.signatureLevel - 1, this.tmpA);
-    bigMulScalar(this.tmpA.m, this.tmpA.e, sig.baseDamage * totalDmgMul * overflowMul * critMul, this.tmpA);
-    const dmgM = this.tmpA.m;
-    const dmgE = this.tmpA.e;
-
-    const emitter = this.catalog.emitters[emitterIdx]!;
-    const nearest = this.findNearestEnemy(this.playerX, this.playerY, 1400);
-    const aimAngle = nearest
-      ? Math.atan2(nearest.y - this.playerY, nearest.x - this.playerX)
-      : -Math.PI * 0.5;
-    const count = Math.min(sig.maxCount, Math.round(sig.baseCount + (this.signatureLevel - 1) * 0.22));
-    const originX = this.playerX;
-    const originY = this.playerY - 16;
-
-    const ectx: EmitterContext = {
-      baseAngle: aimAngle,
-      count: Math.max(1, count),
-      speed: sig.speed,
-      spreadRad: sig.spreadRad,
-      tick: this.tick,
-      volleyIndex: this.signatureVolleyCount,
-      param0: 110,
-      param1: 0,
-      emit: (ox, oy, angle, spd, colorShiftHue = 0, p0 = 0, p1 = 0) => {
-        const tint = (this.signatureVolleyCount & 1) === 1 && ch.touhou.optionFormation === 'twin'
-          ? ch.secondaryColor
-          : ch.themeColor;
-        this.spawnPlayerBullet(
-          bulletIdx,
-          originX + ox,
-          originY + oy,
-          angle,
-          spd,
-          dmgM,
-          dmgE,
-          -1, // -1 marks Character Signature Main Weapon
-          colorShiftHue,
-          0,
-          p0,
-          p1,
-          tint,
-        );
-      },
-    };
-    emitter(ectx);
-    this.signatureCooldown = actualCd;
-    this.signatureVolleyCount++;
-    if ((this.signatureVolleyCount & 1) === 0) {
-      this.cues.push({
-        kind: sig.sfxCue,
-        x: this.playerX,
-        y: this.playerY,
-        radius: 0,
-        color: ch.themeColor,
-        intensity: 0.42,
-        priority: 2,
-      });
-    }
-  }
-
-  /** Highlight Special: 「极彩·究极星芒炮」 — full-height prismatic rainbow star column! */
-  private fireStarMegaBeam(wIdx: number, dmgM: number, dmgE: number): void {
-    const px = this.playerX;
-    const py = this.playerY - 18;
-    const hueHex = shiftHexHue(0xfacc15, (this.tick * 0.04) % 1);
-    const rimHex = shiftHexHue(0x38f2ff, (this.tick * 0.04 + 0.35) % 1);
-    this.spawnBeamRow(BEAM_COLUMN, px, py, px, 0, 26, 48, 0xffffff, hueHex, 4, 14, 18, this.rng.stream('vfx').nextU32(), 0, 0, 1);
-    this.spawnBeamRow(BEAM_COLUMN, px, py, px, 0, 14, 28, 0xfef08a, rimHex, 2, 16, 16, this.rng.stream('vfx').nextU32(), 1, 0, 1);
-    this.cues.push({ kind: 'vfx.float_text', x: px, y: Math.max(120, py - 90), radius: 0, color: 0xfef08a, intensity: 1.2, priority: 0, label: '✦ 究极星芒炮!' });
-    this.cues.push({ kind: 'sfx.overdrive_burst', x: px, y: py, radius: 0, color: hueHex, intensity: 0.75, priority: 1, pitchScale: 1.25 });
-
-    bigMulScalar(dmgM, dmgE, 5.2, this.tmpB);
-    const megaM = this.tmpB.m;
-    const megaE = this.tmpB.e;
-    const eMax = this.enemies.pool.maxRow;
-    for (let er = 0; er < eMax; er++) {
-      if (this.enemies.pool.alive[er] === 0) continue;
-      if (this.enemies.y[er]! <= py + 24 && Math.abs(this.enemies.x[er]! - px) <= 58 + this.enemies.radius[er]!) {
-        this.damageEnemy(er, megaM, megaE, wIdx);
-      }
-    }
-  }
-
-  private fireEmitterWeapon(
-    wIdx: number,
-    st: WeaponRuntimeState,
-    branch: import('./types').WeaponBranchDef,
-    dmgM: number,
-    dmgE: number,
-    sfxCue: CueEvent['kind'],
-  ): boolean {
-    const emitterIdx = branch.emitterId ? (this.catalog.emitterById.get(branch.emitterId) ?? -1) : -1;
-    const bulletIdx = branch.bulletId ? (this.catalog.bulletById.get(branch.bulletId) ?? -1) : -1;
-    if (emitterIdx < 0 || bulletIdx < 0) return false;
-
-    const emitter = this.catalog.emitters[emitterIdx]!;
-    const nearest = this.findNearestEnemy(this.playerX, this.playerY, 1400);
-    const aimAngle = nearest
-      ? Math.atan2(nearest.y - this.playerY, nearest.x - this.playerX)
-      : -Math.PI * 0.5;
-
-    const baseCount = branch.baseCount ?? 3;
-    const perLv = branch.countPerLevels ?? 0.5;
-    const maxCount = branch.maxCount ?? 24;
-    const splitBonus = 1 + this.evolution.getBonusSplitCount() * 0.15;
-    const count = Math.min(Math.round(maxCount * 1.5), Math.round((baseCount + (st.level - 1) * perLv) * splitBonus));
-    const speed = branch.speed ?? 650;
-    const spread = branch.spreadRad ?? 0.85;
-
-    const mountOffsets: [number, number][] =
-      branch.mountKind === 'wings'
-        ? [[-34, 8], [34, 8]]
-        : branch.mountKind === 'orbitals'
-          ? [
-              [Math.cos(this.tick * 0.06) * 58, Math.sin(this.tick * 0.06) * 58],
-              [Math.cos(this.tick * 0.06 + Math.PI) * 58, Math.sin(this.tick * 0.06 + Math.PI) * 58],
-            ]
-          : [[0, -14]];
-
-    for (const [mx, my] of mountOffsets) {
-      const originX = this.playerX + mx;
-      const originY = this.playerY + my;
-      const ectx: EmitterContext = {
-        baseAngle: aimAngle,
-        count: Math.max(1, Math.round(count / mountOffsets.length)),
-        speed,
-        spreadRad: spread,
-        tick: this.tick,
-        volleyIndex: st.volleyCount,
-        param0: branch.emitterParam0 ?? 0,
-        param1: branch.emitterParam1 ?? 0,
-        emit: (ox, oy, angle, spd, colorShiftHue = 0, p0 = 0, p1 = 0) => {
-          this.spawnPlayerBullet(
-            bulletIdx,
-            originX + ox,
-            originY + oy,
-            angle,
-            spd,
-            dmgM,
-            dmgE,
-            wIdx,
-            colorShiftHue,
-            0,
-            p0,
-            p1,
-          );
-        },
-      };
-      emitter(ectx);
-    }
-
-    this.cues.push({
-      kind: sfxCue,
-      x: this.playerX,
-      y: this.playerY,
-      radius: 0,
-      color: branch.colorHex,
-      intensity: 0.45,
-      priority: 2,
-    });
-    return true;
+    stepWeaponsAndAnchorsForWorld(this);
   }
 
   /** @internal */ resolveMergedOrbitalConfig(
-    branches: readonly import('./types').WeaponBranchDef[],
+    branches: readonly WeaponBranchDef[],
     branchMask: number,
-  ): NonNullable<import('./types').WeaponBranchDef['orbitalConfig']> | null {
-    const mask = branchMask || 1;
-    let base: NonNullable<import('./types').WeaponBranchDef['orbitalConfig']> | null = null;
-    let baseOrbs = 4; let maxOrbs = 10; let orbitRadius = 96; let orbitSpeed = 3.2;
-    let breatheAmp = 24; let cancelBullets = false; let fireIntervalTicks = 24;
-    let visualId = 'vis.spirit_orb'; let fireBulletId: string | undefined;
-    let count = 0;
-    for (let i = 0; i < branches.length; i++) {
-      const c = branches[i]!.orbitalConfig;
-      if (!c) continue;
-      if (!base) base = c;
-      if ((mask & (1 << i)) === 0) continue;
-      count++;
-      baseOrbs = Math.max(baseOrbs, c.baseOrbs);
-      maxOrbs = Math.max(maxOrbs, c.maxOrbs);
-      orbitRadius = Math.max(orbitRadius, c.orbitRadius);
-      orbitSpeed = Math.max(orbitSpeed, c.orbitSpeed);
-      breatheAmp = Math.max(breatheAmp, c.breatheAmp);
-      cancelBullets = cancelBullets || c.cancelBullets;
-      visualId = c.visualId;
-      if (c.fireBulletId) fireBulletId = c.fireBulletId;
-      if (c.fireIntervalTicks) fireIntervalTicks = Math.min(fireIntervalTicks, c.fireIntervalTicks);
-    }
-    if (!base) return null;
-    const bonus = Math.max(0, count - 1);
-    return {
-      baseOrbs: baseOrbs + bonus * 2,
-      maxOrbs: maxOrbs + bonus * 2,
-      orbitRadius,
-      orbitSpeed,
-      breatheAmp,
-      cancelBullets,
-      visualId,
-      fireBulletId,
-      fireIntervalTicks: Math.max(10, fireIntervalTicks - bonus * 4),
-    };
-  }
-
-  private resolveMergedSingularityConfig(
-    branches: readonly import('./types').WeaponBranchDef[],
-    branchMask: number,
-  ): NonNullable<import('./types').WeaponBranchDef['singularityConfig']> | null {
-    const mask = branchMask || 1;
-    let base: NonNullable<import('./types').WeaponBranchDef['singularityConfig']> | null = null;
-    let radius = 135; let durationTicks = 140; let pullForce = 210;
-    let dotIntervalTicks = 10; let burstMul = 6.5; let cancelEnemyBullets = false;
-    let count = 0;
-    for (let i = 0; i < branches.length; i++) {
-      const c = branches[i]!.singularityConfig;
-      if (!c) continue;
-      if (!base) base = c;
-      if ((mask & (1 << i)) === 0) continue;
-      count++;
-      radius = Math.max(radius, c.radius);
-      durationTicks = Math.max(durationTicks, c.durationTicks);
-      pullForce = Math.max(pullForce, c.pullForce);
-      dotIntervalTicks = Math.min(dotIntervalTicks, c.dotIntervalTicks);
-      burstMul = Math.max(burstMul, c.burstMul);
-      cancelEnemyBullets = cancelEnemyBullets || !!c.cancelEnemyBullets;
-    }
-    if (!base) return null;
-    const bonus = Math.max(0, count - 1);
-    return {
-      radius: radius + bonus * 25,
-      durationTicks: durationTicks + bonus * 20,
-      pullForce: pullForce + bonus * 50,
-      dotIntervalTicks: Math.max(5, dotIntervalTicks - bonus * 2),
-      burstMul: burstMul + bonus * 2.5,
-      cancelEnemyBullets,
-    };
-  }
-
-  private resolveMergedPulseConfig(
-    branches: readonly import('./types').WeaponBranchDef[],
-    branchMask: number,
-  ): NonNullable<import('./types').WeaponBranchDef['pulseConfig']> | null {
-    const mask = branchMask || 1;
-    let base: NonNullable<import('./types').WeaponBranchDef['pulseConfig']> | null = null;
-    let radius = 175;
-    let pushForce = 120;
-    let cancelBullets = false;
-    let counterBulletId: string | undefined;
-    let counterMaxPerWave = 12;
-    let shieldRegenFrac = 0;
-    let doubleRing = false;
-    let count = 0;
-    for (let i = 0; i < branches.length; i++) {
-      const c = branches[i]!.pulseConfig;
-      if (!c) continue;
-      if (!base) base = c;
-      if ((mask & (1 << i)) === 0) continue;
-      count++;
-      radius = Math.max(radius, c.radius);
-      pushForce = Math.max(pushForce, c.pushForce);
-      cancelBullets = cancelBullets || c.cancelBullets;
-      if (c.counterBulletId) counterBulletId = c.counterBulletId;
-      if (c.counterMaxPerWave) counterMaxPerWave = Math.max(counterMaxPerWave, c.counterMaxPerWave);
-      if (c.shieldRegenFrac) shieldRegenFrac = Math.max(shieldRegenFrac, c.shieldRegenFrac);
-      if (c.doubleRing) doubleRing = true;
-    }
-    if (!base) return null;
-    const bonus = Math.max(0, count - 1);
-    return {
-      radius: radius + bonus * 28,
-      pushForce: pushForce + bonus * 35,
-      cancelBullets,
-      counterBulletId,
-      counterMaxPerWave: counterMaxPerWave + bonus * 4,
-      shieldRegenFrac,
-      doubleRing,
-    };
-  }
-
-  private firePulseWaveWeapon(
-    wIdx: number,
-    st: WeaponRuntimeState,
-    cfg: NonNullable<import('./types').WeaponBranchDef['pulseConfig']>,
-    dmgM: number,
-    dmgE: number,
-  ): boolean {
-    const rad = Math.min(260, cfg.radius + Math.min(45, (st.level - 1) * 2.5));
-    const px = this.playerX;
-    const py = this.playerY;
-
-    // Emit crisp cyan-blue Aegis Pulse Ring (and secondary resonance ring if unlocked)
-    this.spawnBeamRow(BEAM_PULSE_RING, px, py, px, py, 7, rad, 0xe0f2fe, 0x38bdf8, 0, 12, 16, this.rng.stream('vfx').nextU32(), 0, 0, 1);
-    if (cfg.doubleRing) {
-      this.spawnBeamRow(BEAM_PULSE_RING, px, py, px, py, 5, rad * 1.18, 0xffffff, 0x0ea5e9, 4, 12, 18, this.rng.stream('vfx').nextU32(), 1, 0, 1);
-    }
-    this.cues.push({ kind: 'sfx.shield_nova', x: px, y: py, radius: rad, color: 0x38bdf8, intensity: 0.65, priority: 2 });
-
-    // Damage & push back non-boss enemies inside the personal shield perimeter
-    const eMax = this.enemies.pool.maxRow;
-    for (let er = 0; er < eMax; er++) {
-      if (this.enemies.pool.alive[er] === 0) continue;
-      const dx = this.enemies.x[er]! - px;
-      const dy = this.enemies.y[er]! - py;
-      const d = Math.hypot(dx, dy);
-      if (d <= rad + this.enemies.radius[er]!) {
-        this.damageEnemy(er, dmgM, dmgE, wIdx);
-        if (this.enemies.pool.alive[er] === 1 && this.enemies.isBoss[er] === 0 && d > 1) {
-          const push = Math.min(85, cfg.pushForce * (1 - d / (rad + 40)));
-          this.enemies.x[er] = Math.max(24, Math.min(ARENA_WIDTH - 24, this.enemies.x[er]! + (dx / d) * push));
-          this.enemies.y[er] = Math.max(40, Math.min(ARENA_HEIGHT - 60, this.enemies.y[er]! + (dy / d) * push));
-        }
-      }
-    }
-
-    // Close-range defensive bullet clear around player (ALWAYS protects young Boss bullets!)
-    if (cfg.cancelBullets) {
-      const cleared = this.clearHostileBullets(px, py, Math.min(220, rad), false);
-      if (cleared > 0 && cfg.counterBulletId) {
-        const bIdx = this.catalog.bulletById.get(cfg.counterBulletId) ?? -1;
-        if (bIdx >= 0) {
-          const spawnCnt = Math.min(cfg.counterMaxPerWave ?? 12, cleared);
-          for (let i = 0; i < spawnCnt; i++) {
-            const a = -Math.PI * 0.5 + ((i / Math.max(1, spawnCnt - 1)) - 0.5) * 2.2;
-            this.spawnPlayerBullet(bIdx, px + Math.cos(a) * 28, py + Math.sin(a) * 28, a, 580, dmgM, dmgE, wIdx, (i / spawnCnt) * 0.15, 0, 0, 0);
-          }
-        }
-      }
-    }
-
-    return true;
-  }
-
-  private stepOrbitalWeapon(
-    wIdx: number,
-    st: WeaponRuntimeState,
-    cfg: NonNullable<import('./types').WeaponBranchDef['orbitalConfig']>,
-    dmgM: number,
-    dmgE: number,
-  ): void {
-    const orbCount = Math.min(cfg.maxOrbs, cfg.baseOrbs + Math.floor((st.level - 1) / 3));
-    const breathe = Math.sin(this.tick * 0.045) * cfg.breatheAmp;
-    const rad = cfg.orbitRadius + breathe;
-    const baseTheta = this.tick * FIXED_DT * cfg.orbitSpeed;
-    const orbHitR = 22;
-
-    for (let i = 0; i < orbCount; i++) {
-      const theta = baseTheta + (i / orbCount) * Math.PI * 2;
-      const ox = this.playerX + Math.cos(theta) * rad;
-      const oy = this.playerY + Math.sin(theta) * rad;
-
-      // Close-range defensive bullet shredding near the player (never erases freshly-spawned Boss barrages far away!)
-      // Only shred bullets after they have had a chance to graze, or award partial graze when Shift-focusing!
-      if (cfg.cancelBullets && Math.hypot(ox - this.playerX, oy - this.playerY) <= 155) {
-        const cleared = this.clearHostileBullets(ox, oy, orbHitR + 6, false);
-        if (cleared > 0 && this.playerFocus) {
-          this.grazeCount += cleared;
-          this.grazeDecayTimer = 150;
-          const gMul = this.evolution.getGrazeOverdriveMultiplier();
-          const maxGraze = 2.5 + this.evolution.buffs.grazeOverdriveStacks * 0.35;
-          this.grazeMult = Math.min(maxGraze, this.grazeMult + 0.025 * cleared * gMul);
-        }
-        if (cleared > 0 && this.hasSynergy('orb_counter_barrage') && cfg.fireBulletId) {
-          const bIdx = this.catalog.bulletById.get(cfg.fireBulletId) ?? -1;
-          if (bIdx >= 0) {
-            this.spawnPlayerBullet(bIdx, ox, oy, theta, 560, dmgM, dmgE, wIdx, 0, 0, 0, 0);
-          }
-        }
-      }
-
-      // Periodic contact damage to enemies near orb
-      if (this.tick % 8 === 0) {
-        const eMax = this.enemies.pool.maxRow;
-        for (let er = 0; er < eMax; er++) {
-          if (this.enemies.pool.alive[er] === 0) continue;
-          const dist = Math.hypot(this.enemies.x[er]! - ox, this.enemies.y[er]! - oy);
-          if (dist <= orbHitR + this.enemies.radius[er]!) {
-            this.damageEnemy(er, dmgM, dmgE, wIdx);
-          }
-        }
-      }
-
-      // Optional homing talisman firing from each Yin-Yang Orb!
-      if (cfg.fireBulletId && cfg.fireIntervalTicks && (this.tick + i * 9) % cfg.fireIntervalTicks === 0) {
-        const bIdx = this.catalog.bulletById.get(cfg.fireBulletId) ?? -1;
-        if (bIdx >= 0) {
-          this.spawnPlayerBullet(bIdx, ox, oy, theta, 440, dmgM, dmgE, wIdx, 0, 0, 0, 0);
-        }
-      }
-    }
-  }
-
-  private stepAnchors(beamHost: BeamCombatHost): void {
-    const aMax = this.anchors.pool.maxRow;
-    const singTesla = this.hasSynergy('singularity_tesla');
-    let prevSingX = -1;
-    let prevSingY = -1;
-    let prevSingRow = -1;
-
-    for (let a = 0; a < aMax; a++) {
-      if (this.anchors.pool.alive[a] === 0) continue;
-      const age = (this.anchors.age[a] = this.anchors.age[a]! + 1);
-      const ttl = this.anchors.ttl[a]!;
-      const kind = this.anchors.kind[a]!;
-      const ax = this.anchors.x[a]!;
-      const ay = this.anchors.y[a]!;
-      const rad = this.anchors.radius[a]!;
-
-      if (kind === ANCHOR_SINGULARITY) {
-        // Highlight Special: 「双星引力潮汐光带」 — paired Singularities link with a slicing tidal beam!
-        if (prevSingRow >= 0 && this.tick % 8 === 0) {
-          this.spawnBeamRow(BEAM_REFRACT, prevSingX, prevSingY, ax, ay, 7.5, 14, 0xffffff, 0x7dd3fc, 0, 5, 10, this.rng.stream('vfx').nextU32(), 0, 0, 1);
-          const segDx = ax - prevSingX;
-          const segDy = ay - prevSingY;
-          const segLen2 = Math.max(1, segDx * segDx + segDy * segDy);
-          const eMaxT = this.enemies.pool.maxRow;
-          bigMulScalar(this.anchors.dmgM[a]!, this.anchors.dmgE[a]!, 1.35, this.tmpB);
-          const tetherM = this.tmpB.m;
-          const tetherE = this.tmpB.e;
-          for (let er = 0; er < eMaxT; er++) {
-            if (this.enemies.pool.alive[er] === 0) continue;
-            const ex = this.enemies.x[er]!;
-            const ey = this.enemies.y[er]!;
-            const tProj = Math.max(0, Math.min(1, ((ex - prevSingX) * segDx + (ey - prevSingY) * segDy) / segLen2));
-            const cx = prevSingX + segDx * tProj;
-            const cy = prevSingY + segDy * tProj;
-            const hitR = 26 + this.enemies.radius[er]!;
-            if ((ex - cx) * (ex - cx) + (ey - cy) * (ey - cy) <= hitR * hitR) {
-              this.damageEnemy(er, tetherM, tetherE, this.anchors.sourceWeaponIdx[a]!);
-            }
-          }
-        }
-        prevSingX = ax;
-        prevSingY = ay;
-        prevSingRow = a;
-        // Pull non-boss enemies inward
-        const eMax = this.enemies.pool.maxRow;
-        const pull = this.anchors.pullForce[a]!;
-        for (let er = 0; er < eMax; er++) {
-          if (this.enemies.pool.alive[er] === 0 || this.enemies.isBoss[er] !== 0) continue;
-          const dx = ax - this.enemies.x[er]!;
-          const dy = ay - this.enemies.y[er]!;
-          const d = Math.hypot(dx, dy);
-          if (d > 8 && d <= rad) {
-            const f = (pull * FIXED_DT) / d;
-            this.enemies.x[er] = this.enemies.x[er]! + dx * f;
-            this.enemies.y[er] = this.enemies.y[er]! + dy * f;
-          }
-        }
-        // Event Horizon gently slows nearby non-boss enemy bullets instead of spawn-camping & deleting Boss danmaku!
-        if ((this.anchors.flags[a]! & 1) !== 0 && age % 6 === 0) {
-          const ebMax = this.enemyBullets.pool.maxRow;
-          const slowR2 = (rad * 0.72) * (rad * 0.72);
-          for (let b = 0; b < ebMax; b++) {
-            if (this.enemyBullets.pool.alive[b] === 0) continue;
-            if ((this.enemyBullets.flags[b]! & BFLAG_BOSS_BULLET) !== 0) continue;
-            const dx = this.enemyBullets.x[b]! - ax;
-            const dy = this.enemyBullets.y[b]! - ay;
-            if (dx * dx + dy * dy <= slowR2) {
-              this.enemyBullets.vx[b] = this.enemyBullets.vx[b]! * 0.92;
-              this.enemyBullets.vy[b] = this.enemyBullets.vy[b]! * 0.92;
-            }
-          }
-        }
-        // Periodic DoT pulse + Synergy Singularity Tesla discharge!
-        if (age % Math.max(4, this.anchors.intervalTicks[a]!) === 0) {
-          for (let er = 0; er < eMax; er++) {
-            if (this.enemies.pool.alive[er] === 0) continue;
-            if (Math.hypot(this.enemies.x[er]! - ax, this.enemies.y[er]! - ay) <= rad + this.enemies.radius[er]!) {
-              this.damageEnemy(er, this.anchors.dmgM[a]!, this.anchors.dmgE[a]!, this.anchors.sourceWeaponIdx[a]!);
-            }
-          }
-          if (singTesla) {
-            emitSynergyTeslaBurstFrom(beamHost, ax, ay, this.anchors.dmgM[a]!, this.anchors.dmgE[a]!, this.anchors.sourceWeaponIdx[a]!, 3, rad * 1.6);
-          }
-        }
-        // White-hole collapse burst on expire!
-        if (age >= ttl) {
-          const burstR = rad * 1.25;
-          bigMulScalar(this.anchors.dmgM[a]!, this.anchors.dmgE[a]!, this.anchors.burstMul[a]!, this.tmpB);
-          const burstM = this.tmpB.m;
-          const burstE = this.tmpB.e;
-          for (let er = 0; er < eMax; er++) {
-            if (this.enemies.pool.alive[er] === 0) continue;
-            if (Math.hypot(this.enemies.x[er]! - ax, this.enemies.y[er]! - ay) <= burstR + this.enemies.radius[er]!) {
-              this.damageEnemy(er, burstM, burstE, this.anchors.sourceWeaponIdx[a]!);
-            }
-          }
-          this.spawnBeamRow(BEAM_PULSE_RING, ax, ay, ax, ay, 8, burstR, 0xffffff, 0xe0f2fe, 0, 12, 16, this.rng.stream('vfx').nextU32(), 0, 0, 1);
-          this.cues.push({ kind: 'vfx.ring_burst', x: ax, y: ay, radius: burstR, color: 0xe0f2fe, intensity: 1.0, priority: 1 });
-          this.anchors.pool.freeRow(a);
-          continue;
-        }
-      } else if (kind === ANCHOR_TESLA_COIL) {
-        if (age % Math.max(18, this.anchors.intervalTicks[a]!) === 0) {
-          emitSynergyTeslaBurstFrom(beamHost, ax, ay, this.anchors.dmgM[a]!, this.anchors.dmgE[a]!, this.anchors.sourceWeaponIdx[a]!, 2, 340);
-        }
-        if (age >= ttl) {
-          this.anchors.pool.freeRow(a);
-          continue;
-        }
-      } else if (age >= ttl) {
-        this.anchors.pool.freeRow(a);
-        continue;
-      }
-    }
+  ): NonNullable<WeaponBranchDef['orbitalConfig']> | null {
+    return resolveMergedOrbitalConfigHelper(branches, branchMask);
   }
 
   // Build compact active-enemy table ONCE per tick (reused by findNearestEnemy & stepCollisions — Zero-GC!)
@@ -2261,878 +1282,32 @@ export class GameWorld {
   }
 
   private stepMotions(): void {
-    this.rebuildActiveEnemyCache();
-    const motionCtx = {
-      dt: FIXED_DT,
-      arenaWidth: ARENA_WIDTH,
-      arenaHeight: ARENA_HEIGHT,
-      playerX: this.playerX,
-      playerY: this.playerY,
-      findNearestEnemy: (x: number, y: number, r: number) => this.findNearestEnemy(x, y, r),
-    };
-
-    // 1. Player Bullets (with Phased Motion Timeline transitions!)
-    this.stepBulletTable(this.playerBullets, true, motionCtx);
-
-    // 2. Enemy Bullets
-    this.stepBulletTable(this.enemyBullets, false, motionCtx);
-
-    // 3. Enemies + M2 Mechanical Traits + Attacks
-    const eMax = this.enemies.pool.maxRow;
-    // Collect active Aura Commanders first (radius 195px speed & fire-rate boost!)
-    const auraX: number[] = [];
-    const auraY: number[] = [];
-    for (let r = 0; r < eMax; r++) {
-      if (this.enemies.pool.alive[r] === 0) continue;
-      if ((this.catalog.enemies[this.enemies.defId[r]!]!.traitMask & ENEMY_TRAIT_AURA_HASTE) !== 0 || this.enemies.eliteAffix[r] === 1) {
-        auraX.push(this.enemies.x[r]!);
-        auraY.push(this.enemies.y[r]!);
-      }
-    }
-
-    for (let r = 0; r < eMax; r++) {
-      if (this.enemies.pool.alive[r] === 0) continue;
-      const age = (this.enemies.age[r] = this.enemies.age[r]! + 1);
-      if (this.enemies.hitFlash[r]! > 0) this.enemies.hitFlash[r] = this.enemies.hitFlash[r]! - 1;
-      if (this.enemies.shockTicks[r]! > 0) this.enemies.shockTicks[r] = this.enemies.shockTicks[r]! - 1;
-
-      const cdef = this.catalog.enemies[this.enemies.defId[r]!]!;
-      const tMask = cdef.traitMask;
-      const affix = this.enemies.eliteAffix[r]!;
-
-      // Check if buffed by an Aura Commander or Haste Elite
-      let hasted = affix === 1;
-      for (let a = 0; a < auraX.length && !hasted; a++) {
-        const dx = this.enemies.x[r]! - auraX[a]!;
-        const dy = this.enemies.y[r]! - auraY[a]!;
-        if (dx * dx + dy * dy <= 195 * 195 && dx * dx + dy * dy > 1) {
-          hasted = true;
-        }
-      }
-
-      // True Linked Serpent Chain Follow & Mid-Body Sever Split!
-      const prevHandle = this.enemies.chainPrevHandle[r]!;
-      if (prevHandle !== 0) {
-        const parentRow = this.enemies.pool.resolve(prevHandle);
-        if (parentRow >= 0) {
-          const px = this.enemies.x[parentRow]!;
-          const py = this.enemies.y[parentRow]!;
-          const dx = px - this.enemies.x[r]!;
-          const dy = py - this.enemies.y[r]!;
-          const d = Math.hypot(dx, dy);
-          const spacing = 36;
-          if (d > spacing) {
-            const pull = (d - spacing) * 0.42;
-            this.enemies.x[r] = this.enemies.x[r]! + (dx / d) * pull;
-            this.enemies.y[r] = this.enemies.y[r]! + (dy / d) * pull;
-            this.enemies.angle[r] = Math.atan2(dy, dx);
-          }
-        } else {
-          // Parent segment was destroyed -> SEVERED! Promote this segment into an independent new Serpent Head!
-          this.enemies.chainPrevHandle[r] = 0;
-          this.enemies.p0[r] = this.enemies.x[r]!;
-          this.enemies.p1[r] = (r * 0.7) % 6.28;
-          this.enemies.speed[r] = this.enemies.speed[r]! * 1.15;
-          this.cues.push({ kind: 'vfx.ring_burst', x: this.enemies.x[r]!, y: this.enemies.y[r]!, radius: 44, color: 0x34d399, intensity: 0.85, priority: 1 });
-          this.cues.push({ kind: 'vfx.float_text', x: this.enemies.x[r]!, y: this.enemies.y[r]! - 18, radius: 0, color: 0x34d399, intensity: 0.9, priority: 2, label: '断节分裂!' });
-          const op = this.catalog.enemyMotions[this.enemies.locomotionId[r]!]!;
-          op(r, this.enemies, motionCtx);
-        }
-      } else if (!(this.isTouhouRulesActive() && this.enemies.isBoss[r] !== 0 && this.activeBossRow === r)) {
-        const op = this.catalog.enemyMotions[this.enemies.locomotionId[r]!]!;
-        op(r, this.enemies, motionCtx);
-      }
-      if (hasted) {
-        // Extra 30% movement impulse from Aura Commander / Haste Affix
-        this.enemies.x[r] = Math.max(24, Math.min(ARENA_WIDTH - 24, this.enemies.x[r]! + this.enemies.vx[r]! * FIXED_DT * 0.3));
-        this.enemies.y[r] = this.enemies.y[r]! + this.enemies.vy[r]! * FIXED_DT * 0.3;
-      }
-
-      // Trait: portal_summon (summons swarmers periodically!)
-      if ((tMask & ENEMY_TRAIT_PORTAL_SUMMON) !== 0 && age % 165 === 90 && this.enemies.pool.count < 76) {
-        const swId = this.catalog.enemyById.get('enemy.v_swarmer') ?? 0;
-        const px = this.enemies.x[r]!;
-        const py = this.enemies.y[r]!;
-        this.spawnEnemyByIndex(swId, px - 26, py + 16, false, -0.5, 0, 0);
-        this.spawnEnemyByIndex(swId, px + 26, py + 16, false, 0.5, 0, 0);
-        this.cues.push({ kind: 'vfx.ring_burst', x: px, y: py, radius: 56, color: 0xa855f7, intensity: 0.75, priority: 1 });
-      }
-
-      // Trait: blink_step (or Blink Elite Affix #4!)
-      if ((tMask & ENEMY_TRAIT_BLINK_STEP) !== 0 || affix === 4) {
-        const cycle = age % 180;
-        if (cycle === 144) {
-          const rng = this.rng.stream('blink');
-          this.enemies.p0[r] = rng.range(110, ARENA_WIDTH - 110);
-          this.enemies.p1[r] = rng.range(150, 480);
-          this.enemies.telegraphTicks[r] = 36;
-        } else if (cycle === 0 && age > 0) {
-          this.enemies.x[r] = this.enemies.p0[r]! || ARENA_WIDTH * 0.5;
-          this.enemies.y[r] = this.enemies.p1[r]! || 260;
-          this.enemies.telegraphTicks[r] = 0;
-          this.cues.push({ kind: 'vfx.ring_burst', x: this.enemies.x[r]!, y: this.enemies.y[r]!, radius: 48, color: 0xd946ef, intensity: 0.85, priority: 1 });
-        } else if (this.enemies.telegraphTicks[r]! > 0) {
-          this.enemies.telegraphTicks[r] = this.enemies.telegraphTicks[r]! - 1;
-        }
-      }
-
-      // Trait: kamikaze_burst proximity detonation (only hits if enemy core reaches player pinpoint Shift hitbox!)
-      if ((tMask & ENEMY_TRAIT_KAMIKAZE_BURST) !== 0 && this.enemies.isElite[r] === 0) {
-        const dPlayer = Math.hypot(this.enemies.x[r]! - this.playerX, this.enemies.y[r]! - this.playerY);
-        const kamikazeHitR = this.playerHitboxRadius + this.enemies.radius[r]! * 0.55;
-        if (dPlayer <= kamikazeHitR) {
-          this.damagePlayer(14);
-          this.detonateKamikaze(r);
-          this.enemies.pool.freeRow(r);
-          continue;
-        }
-      }
-
-      // Clean up escaped non-boss enemies far below arena
-      if (this.enemies.isBoss[r] === 0 && this.enemies.y[r]! > ARENA_HEIGHT + 90) {
-        this.enemies.pool.freeRow(r);
-        continue;
-      }
-
-      // Touhou Boss & Midboss run dedicated per-tick multi-track choreography & danmaku!
-      if (this.isTouhouRulesActive() && this.enemies.isBoss[r] !== 0 && this.activeBossRow === r) {
-        stepTouhouBossTickForWorld(this, r);
-        continue;
-      }
-      if (this.isTouhouRulesActive() && this.enemies.isElite[r] !== 0 && this.touhou.midbossRow === r) {
-        stepTouhouMidbossTickForWorld(this, r);
-        continue;
-      }
-
-      // Incremental Hidden Final Boss 糖包 Phase 4: 1-second Adult serious fakeout -> snap back to Q-tier Milky Dragon!
-      if (
-        !this.isTouhouRulesActive() &&
-        cdef.def.id === 'enemy.boss_hidden_sugar_bao' &&
-        this.enemies.bossPhase[r] === 3 &&
-        this.enemies.phaseElapsedTicks[r] === 60
-      ) {
-        this.enemies.spriteSlot[r] = rosterSpriteSlot('doubao', 'q');
-        this.screenShake = Math.max(this.screenShake, 10);
-        this.cues.push({ kind: 'vfx.ring_burst', x: this.enemies.x[r]!, y: this.enemies.y[r]!, radius: 240, color: 0xfacc15, intensity: 1.15, priority: 0 });
-        this.cues.push({
-          kind: 'vfx.float_text',
-          x: this.enemies.x[r]!,
-          y: this.enemies.y[r]! - 56,
-          radius: 0,
-          color: 0xfef08a,
-          intensity: 1.35,
-          priority: 0,
-          label: '✦ 假装正经结束！奶龙宇宙大爆发！',
-        });
-      }
-
-      // Enemy firing + Sniper Crimson Telegraph Lines!
-      // Suppress attacks during brief phase-transition invulnerability so players can breathe & read the Spell Card Declaration!
-      if (
-        this.enemies.invulnTicks[r] === 0 &&
-        cdef.def.attack &&
-        cdef.attackEmitterIndex >= 0 &&
-        cdef.attackBulletIndex >= 0 &&
-        this.enemies.y[r]! > 30
-      ) {
-        const cd = this.enemies.fireCd[r]!;
-        const tele = cdef.def.attack.telegraphTicks ?? 0;
-        const isSniper = (tMask & ENEMY_TRAIT_SNIPER_TELEGRAPH) !== 0;
-
-        if (cd > 0) {
-          const stepDown = hasted ? 2 : 1;
-          const nextCd = Math.max(0, cd - stepDown);
-          this.enemies.fireCd[r] = nextCd;
-          // Emit crimson laser sight telegraph during warmup window!
-          if (isSniper && tele > 0 && nextCd > 0) {
-            const isBossUnit = this.enemies.isBoss[r] !== 0;
-            const sx = this.enemies.x[r]!;
-            const sy = this.enemies.y[r]!;
-            if (isBossUnit) {
-              // Bosses only fire aimed sniper lances on Phase 1 & Phase 3 every 4th volley;
-              // keep telegraph window strictly shorter than Boss attack cadence so aim always locks toward the player.
-              const phaseIdx = this.enemies.bossPhase[r]!;
-              const nextVolley = Math.floor((this.enemies.age[r]! + nextCd) / Math.max(1, cdef.def.attack.intervalTicks));
-              const bossTele = Math.min(8, Math.max(4, Math.floor(cdef.def.attack.intervalTicks * 0.5)));
-              if ((phaseIdx === 1 || phaseIdx === 3) && nextVolley % 4 === 0 && nextCd <= bossTele) {
-                if (cd > bossTele) {
-                  this.enemies.p3[r] = Math.atan2(this.playerY - sy, this.playerX - sx);
-                }
-                const lockAng = this.enemies.p3[r]!;
-                this.spawnBeamRow(
-                  BEAM_TELEGRAPH,
-                  sx,
-                  sy,
-                  sx + Math.cos(lockAng) * 1400,
-                  sy + Math.sin(lockAng) * 1400,
-                  2.4,
-                  0,
-                  0xff4d6d,
-                  0xff1e42,
-                  0,
-                  1,
-                  1,
-                  r,
-                  0,
-                  0,
-                  0,
-                );
-              }
-            } else if (nextCd <= tele) {
-              if (cd > tele) {
-                // Lock aim angle at start of telegraph so player has a fair window to dodge or Shift-Graze!
-                this.enemies.p3[r] = Math.atan2(this.playerY - sy, this.playerX - sx);
-              }
-              const lockAng = this.enemies.p3[r]!;
-              this.spawnBeamRow(
-                BEAM_TELEGRAPH,
-                sx,
-                sy,
-                sx + Math.cos(lockAng) * 1400,
-                sy + Math.sin(lockAng) * 1400,
-                2.4,
-                0,
-                0xff4d6d,
-                0xff1e42,
-                0,
-                1,
-                1,
-                r,
-                0,
-                0,
-                0,
-              );
-            }
-          }
-        } else {
-          // Generous bullet headroom during Boss/Elite encounters so wide geometric curtains shine!
-          const hostileCap = (this.activeBossRow >= 0 || this.activeEliteCount > 0) ? 1450 : 750;
-          if (this.enemyBullets.pool.count < hostileCap) {
-            if (this.isTouhouRulesActive() && this.enemies.isBoss[r] !== 0 && this.activeBossRow === r) {
-              this.fireTouhouBossPattern(r);
-            } else {
-              this.fireEnemyAttack(r, cdef);
-            }
-          }
-          const phaseIdx = this.enemies.bossPhase[r]!;
-          if (this.isTouhouRulesActive() && this.enemies.isBoss[r] !== 0 && this.activeBossRow === r) {
-            const diffCfg = TOUHOU_DIFFICULTIES[this.touhou.difficulty];
-            this.enemies.fireCd[r] = Math.max(12, Math.round(34 / diffCfg.fireRateMul));
-          } else {
-            const tempoMul = this.enemies.isBoss[r] !== 0
-              ? (1 - phaseIdx * 0.10)
-              : (this.enemies.isElite[r] !== 0 ? (1 - phaseIdx * 0.22) : 1);
-            const touhouRate = this.isTouhouRulesActive() ? TOUHOU_DIFFICULTIES[this.touhou.difficulty].fireRateMul : 1.0;
-            this.enemies.fireCd[r] = Math.max(10, Math.round((cdef.def.attack.intervalTicks * tempoMul) / touhouRate));
-          }
-        }
-      }
-    }
-
-    // 4. Beams aging & cleanup
-    const bMax = this.beams.pool.maxRow;
-    for (let r = 0; r < bMax; r++) {
-      if (this.beams.pool.alive[r] === 0) continue;
-      const age = (this.beams.age[r] = this.beams.age[r]! + 1);
-      const totalLife = this.beams.warmupTicks[r]! + this.beams.activeTicks[r]! + this.beams.fadeTicks[r]!;
-      if (age >= totalLife) {
-        this.beams.pool.freeRow(r);
-      }
-    }
-  }
-
-  private stepBulletTable(
-    table: BulletTable,
-    isPlayer: boolean,
-    motionCtx: {
-      dt: number;
-      arenaWidth: number;
-      arenaHeight: number;
-      playerX: number;
-      playerY: number;
-      findNearestEnemy: (x: number, y: number, r: number) => { x: number; y: number; handle: number } | null;
-    },
-  ): void {
-    const maxRow = table.pool.maxRow;
-    for (let r = 0; r < maxRow; r++) {
-      if (table.pool.alive[r] === 0) continue;
-      table.prevX[r] = table.x[r]!;
-      table.prevY[r] = table.y[r]!;
-      const age = (table.age[r] = table.age[r]! + 1);
-      const pTicks = (table.phaseTicks[r] = table.phaseTicks[r]! + 1);
-
-      const recipe = this.catalog.bullets[table.recipeId[r]!]!;
-      const curPhaseIdx = table.phaseIdx[r]!;
-      const curPhase = recipe.phases[curPhaseIdx]!;
-
-      // Check Phased Motion Timeline transition!
-      if (curPhase.durationTicks > 0 && pTicks >= curPhase.durationTicks && curPhaseIdx + 1 < recipe.phases.length) {
-        const nextIdx = curPhaseIdx + 1;
-        const nextPhase = recipe.phases[nextIdx]!;
-        table.phaseIdx[r] = nextIdx;
-        table.phaseTicks[r] = 0;
-        table.motionId[r] = nextPhase.motionIndex;
-        table.p0[r] = nextPhase.params[0] ?? 0;
-        table.p1[r] = nextPhase.params[1] ?? 0;
-        table.p2[r] = nextPhase.params[2] ?? 0;
-        table.p3[r] = nextPhase.params[3] ?? 0;
-
-        if (nextPhase.onEnter) {
-          const act = nextPhase.onEnter;
-          let spd = Math.hypot(table.vx[r]!, table.vy[r]!);
-          if (spd < 40) spd = isPlayer ? 380 : 255;
-          spd *= act.speedMul;
-          let ang = table.angle[r]!;
-          if (act.reAim === 'nearest_enemy' && isPlayer) {
-            const target = this.findNearestEnemy(table.x[r]!, table.y[r]!, 1200);
-            if (target) ang = Math.atan2(target.y - table.y[r]!, target.x - table.x[r]!);
-          } else if (act.reAim === 'player') {
-            ang = Math.atan2(this.playerY - table.y[r]!, this.playerX - table.x[r]!);
-          } else if (act.reAim === 'turn_offset') {
-            ang += act.turnOffsetRad;
-          } else if (act.reAim === 'random_spread') {
-            ang += this.rng.stream('phase').range(-act.turnOffsetRad, act.turnOffsetRad);
-          }
-          table.angle[r] = ang;
-          table.vx[r] = Math.cos(ang) * spd;
-          table.vy[r] = Math.sin(ang) * spd;
-          if (act.cue) {
-            this.cues.push({
-              kind: act.cue,
-              x: table.x[r]!,
-              y: table.y[r]!,
-              radius: 22,
-              color: table.colorHex[r]!,
-              intensity: 0.75,
-              priority: 2,
-            });
-          }
-          if (isPlayer && act.subEmitIndex >= 0 && act.subBulletIndex >= 0 && table.subDepth[r]! < 1) {
-            const subEmit = this.catalog.emitters[act.subEmitIndex]!;
-            const bx = table.x[r]!;
-            const by = table.y[r]!;
-            const bDmgM = table.dmgM[r]!;
-            const bDmgE = table.dmgE[r]!;
-            const wIdx = table.sourceWeaponIdx[r]!;
-            subEmit({
-              baseAngle: ang,
-              count: act.subCount || 4,
-              speed: 440,
-              spreadRad: Math.PI * 2,
-              tick: this.tick,
-              volleyIndex: r,
-              param0: 0,
-              param1: 0,
-              emit: (ox, oy, sa, sSpd, hue = 0, sp0 = 0, sp1 = 0) => {
-                this.spawnPlayerBullet(act.subBulletIndex, bx + ox, by + oy, sa, sSpd, bDmgM * 0.45, bDmgE, wIdx, hue, 1, sp0, sp1);
-              },
-            });
-
-            // Synergy: 「月华礼花」 — Returning boomerang apex auto-detonates a double geometric firework burst!
-            if (this.hasSynergy('moon_firework') && nextIdx === 1) {
-              const fwPetalIdx = this.catalog.bulletById.get('bullet.firework_petal') ?? -1;
-              const roseIdx = this.catalog.emitterById.get('emit.rose_petal') ?? -1;
-              if (fwPetalIdx >= 0 && roseIdx >= 0) {
-                const roseEm = this.catalog.emitters[roseIdx]!;
-                roseEm({
-                  baseAngle: ang,
-                  count: 14,
-                  speed: 380,
-                  spreadRad: Math.PI * 2,
-                  tick: this.tick,
-                  volleyIndex: r,
-                  param0: 5,
-                  param1: 0.34,
-                  emit: (ox, oy, sa, sSpd, hue = 0, sp0 = 0, sp1 = 0) => {
-                    this.spawnPlayerBullet(fwPetalIdx, bx + ox, by + oy, sa, sSpd, bDmgM * 0.55, bDmgE, wIdx, hue, 1, sp0, sp1);
-                  },
-                });
-                this.cues.push({ kind: 'vfx.ring_burst', x: bx, y: by, radius: 110, color: 0xe879f9, intensity: 0.9, priority: 1 });
-              }
-            }
-          }
-        }
-      }
-
-      const motionOp = this.catalog.bulletMotions[table.motionId[r]!]!;
-      motionOp(r, table, motionCtx);
-
-      // Expanding sonic wave width & Symphony Blackhole Synergy amplification!
-      if (isPlayer) {
-        if ((table.flags[r]! & BFLAG_GROW_RADIUS) !== 0) {
-          const grow = recipe.def.growRate ?? 34;
-          table.radius[r] = Math.min(52, table.radius[r]! + grow * FIXED_DT);
-          // Synergy: 「交响黑洞」 — Sonic wave passing through a Singularity amplifies into a 360° indigo sonic ring!
-          if (this.hasSynergy('symphony_blackhole') && (table.flags[r]! & BFLAG_SONIC_AMPLIFIED) === 0) {
-            const aMax = this.anchors.pool.maxRow;
-            for (let a = 0; a < aMax; a++) {
-              if (this.anchors.pool.alive[a] === 0 || this.anchors.kind[a] !== ANCHOR_SINGULARITY) continue;
-              const ax = this.anchors.x[a]!;
-              const ay = this.anchors.y[a]!;
-              const dist = Math.hypot(table.x[r]! - ax, table.y[r]! - ay);
-              if (dist <= this.anchors.radius[a]! * 0.7) {
-                table.flags[r] = table.flags[r]! | BFLAG_SONIC_AMPLIFIED;
-                const ampR = this.anchors.radius[a]! * 1.65;
-                this.spawnBeamRow(BEAM_PULSE_RING, ax, ay, ax, ay, 8, ampR, 0xe0e7ff, 0x818cf8, 0, 14, 18, this.rng.stream('vfx').nextU32(), 0, 0, 1);
-                this.cues.push({ kind: 'vfx.ring_burst', x: ax, y: ay, radius: ampR, color: 0x818cf8, intensity: 0.95, priority: 1 });
-                bigMulScalar(table.dmgM[r]!, table.dmgE[r]!, 2.2, this.tmpB);
-                const ampM = this.tmpB.m;
-                const ampE = this.tmpB.e;
-                const eMax = this.enemies.pool.maxRow;
-                for (let er = 0; er < eMax; er++) {
-                  if (this.enemies.pool.alive[er] === 0) continue;
-                  if (Math.hypot(this.enemies.x[er]! - ax, this.enemies.y[er]! - ay) <= ampR + this.enemies.radius[er]!) {
-                    this.damageEnemy(er, ampM, ampE, table.sourceWeaponIdx[r]!);
-                  }
-                }
-                break;
-              }
-            }
-          }
-        }
-        // Returning boomerang passing across player grants short fire-rate & damage buff!
-        if ((table.flags[r]! & BFLAG_RETURN_BUFF) !== 0 && table.phaseIdx[r]! >= 2) {
-          const dPlayer = Math.hypot(table.x[r]! - this.playerX, table.y[r]! - this.playerY);
-          if (dPlayer <= 56) {
-            this.moonBuffTicks = Math.max(this.moonBuffTicks, 180);
-            this.cues.push({ kind: 'vfx.ring_burst', x: this.playerX, y: this.playerY, radius: 64, color: 0x93c5fd, intensity: 0.75, priority: 2 });
-            table.pool.freeRow(r);
-            continue;
-          }
-        }
-      }
-
-      // TTL or out-of-bounds expiration
-      const x = table.x[r]!;
-      const y = table.y[r]!;
-      if (age >= table.ttl[r]! || x < -80 || x > ARENA_WIDTH + 80 || y < -100 || y > ARENA_HEIGHT + 100) {
-        if (isPlayer && age >= table.ttl[r]! && recipe.def.payloads && table.subDepth[r]! < 2) {
-          this.triggerBulletPayloads(r, 'onExpire', x, y);
-        }
-        table.pool.freeRow(r);
-      }
-    }
-  }
-
-  private fireEnemyAttack(eRow: number, cdef: import('./registries').CompiledEnemyDef): void {
-    const atk = cdef.def.attack!;
-    const ex = this.enemies.x[eRow]!;
-    const ey = this.enemies.y[eRow]!;
-    const isSniper = (cdef.traitMask & ENEMY_TRAIT_SNIPER_TELEGRAPH) !== 0;
-    const isBoss = this.enemies.isBoss[eRow] !== 0;
-    const isElite = this.enemies.isElite[eRow] !== 0;
-    const phase = this.enemies.bossPhase[eRow]!;
-    const volley = Math.floor(this.enemies.age[eRow]! / Math.max(1, atk.intervalTicks));
-    const aim = Math.atan2(this.playerY - ey, this.playerX - ex);
-
-    const redIdx = this.catalog.bulletById.get('bullet.enemy_red_orb') ?? cdef.attackBulletIndex;
-    const sqIdx = this.catalog.bulletById.get('bullet.enemy_orange_sq') ?? cdef.attackBulletIndex;
-    const vioIdx = this.catalog.bulletById.get('bullet.enemy_violet_curve') ?? cdef.attackBulletIndex;
-    const lanceIdx = this.catalog.bulletById.get('bullet.enemy_sniper_lance') ?? redIdx;
-    const kunaiIdx = this.catalog.bulletById.get('bullet.enemy_boss_kunai') ?? sqIdx;
-    const starIdx = this.catalog.bulletById.get('bullet.enemy_boss_star') ?? redIdx;
-    const rosetteIdx = this.catalog.bulletById.get('bullet.enemy_boss_rosette') ?? sqIdx;
-    const petalIdx = this.catalog.bulletById.get('bullet.enemy_boss_petal') ?? vioIdx;
-
-    // ---- GRAND 4-PHASE MULTI-LAYER BOSS RITUAL PATTERNS (Symmetrical Touhou Jewels in warm Danger Palette!) ----
-    if (isBoss && (cdef.traitMask & ENEMY_TRAIT_BOSS_RITUALS) !== 0) {
-      const ringEm = this.catalog.emitters[this.catalog.emitterById.get('emit.ring_wave') ?? 0]!;
-      const wingEm = this.catalog.emitters[this.catalog.emitterById.get('emit.wing_mirror') ?? 0]!;
-      const roseEm = this.catalog.emitters[this.catalog.emitterById.get('emit.rose_petal') ?? 0]!;
-      const starEm = this.catalog.emitters[this.catalog.emitterById.get('emit.star_polygon') ?? 0]!;
-      const spiralEm = this.catalog.emitters[this.catalog.emitterById.get('emit.multi_spiral') ?? 0]!;
-      const isGrand100 =
-        cdef.def.id === 'enemy.boss_eclipse_sovereign' ||
-        cdef.def.id === 'enemy.boss_astral_chronarch' ||
-        cdef.def.id === 'enemy.boss_abyssal_nexus' ||
-        cdef.def.id === 'enemy.boss_hidden_sugar_bao' ||
-        cdef.def.id === 'enemy.boss_hidden_derp_dragon';
-      const isHiddenSugar = cdef.def.id === 'enemy.boss_hidden_sugar_bao';
-      const isHiddenDerp = cdef.def.id === 'enemy.boss_hidden_derp_dragon';
-      const bounceOrbIdx = this.catalog.bulletById.get('bullet.enemy_boss_bounce_orb') ?? starIdx;
-      const curvePetalIdx = this.catalog.bulletById.get('bullet.enemy_boss_curve_petal') ?? petalIdx;
-      if (isHiddenSugar && volley % 4 === 0) {
-        ringEm({
-          baseAngle: aim, count: 14, speed: atk.speed * 0.96, spreadRad: Math.PI * 2,
-          tick: this.tick, volleyIndex: volley, param0: 0, param1: 0,
-          emit: (ox, oy, ang, spd) => { this.spawnEnemyBullet(bounceOrbIdx, ex + ox, ey + oy, ang, spd, true, 0xfacc15); },
-        });
-      } else if (isHiddenDerp && volley % 4 === 0) {
-        ringEm({
-          baseAngle: aim + Math.sin(this.tick * 0.08) * 0.4, count: 16, speed: atk.speed * 0.92, spreadRad: Math.PI * 2,
-          tick: this.tick, volleyIndex: volley, param0: 0, param1: 0,
-          emit: (ox, oy, ang, spd) => { this.spawnEnemyBullet(curvePetalIdx, ex + ox, ey + oy, ang, spd, true, 0xd4a5ff); },
-        });
-      }
-
-      // Flanking Twin Spell-Card Side Anchors for 100-Floor Boss (and Phase 2/3 of 50-Floor Boss)!
-      const sideOffset = isGrand100 ? 155 : 130;
-      const sideY = ey + 28 + Math.sin(this.tick * 0.05) * 18;
-      const emitSideCurtain = (bulletIdx: number, count: number, spd: number, col?: number) => {
-        for (const s of [-1, 1] as const) {
-          const sx = Math.max(40, Math.min(ARENA_WIDTH - 40, ex + s * sideOffset));
-          const sAim = Math.atan2(this.playerY - sideY, this.playerX - sx);
-          wingEm({
-            baseAngle: sAim, count, speed: spd, spreadRad: 1.4,
-            tick: this.tick, volleyIndex: volley, param0: 0, param1: 0,
-            emit: (ox, oy, ang, sp) => { this.spawnEnemyBullet(bulletIdx, sx + ox, sideY + oy, ang, sp, true, col); },
-          });
-        }
-      };
-
-      if (phase === 0) {
-        // Phase 0 (Spell Card I): Symmetrical 4-arm crimson spiral + concentric Safe-Gap Rosette & Pearl Rings!
-        spiralEm({
-          baseAngle: aim, count: isGrand100 ? 6 : 4, speed: atk.speed * 0.92, spreadRad: Math.PI * 2,
-          tick: this.tick, volleyIndex: volley, param0: 0.19, param1: isGrand100 ? 1 : 0,
-          emit: (ox, oy, ang, spd) => { this.spawnEnemyBullet(redIdx, ex + ox, ey + oy, ang, spd, true, 0xff2247); },
-        });
-        if (volley % 3 === 0) {
-          ringEm({
-            baseAngle: aim, count: isGrand100 ? 32 : 28, speed: atk.speed * 1.08, spreadRad: Math.PI * 2,
-            tick: this.tick, volleyIndex: volley, param0: Math.PI * 0.25, param1: 0.20,
-            emit: (ox, oy, ang, spd) => { this.spawnEnemyBullet(rosetteIdx, ex + ox, ey + oy, ang, spd, true, 0xff6b00); },
-          });
-          ringEm({
-            baseAngle: aim + 0.12, count: isGrand100 ? 28 : 24, speed: atk.speed * 0.80, spreadRad: Math.PI * 2,
-            tick: this.tick, volleyIndex: volley, param0: Math.PI * 0.25, param1: -0.20,
-            emit: (ox, oy, ang, spd) => { this.spawnEnemyBullet(redIdx, ex + ox, ey + oy, ang, spd, true, 0xff2247); },
-          });
-        }
-        if (isGrand100 && volley % 2 === 1) {
-          emitSideCurtain(kunaiIdx, 6, atk.speed * 1.05, 0xff7b00);
-        }
-      } else if (phase === 1) {
-        // Phase 1 (Spell Card II): Sweeping Amber Kunai Wing Curtains + Full-Arena 5-Petal Rose Blooms + Dual Sniper Lances!
-        wingEm({
-          baseAngle: aim, count: isGrand100 ? 12 : 10, speed: atk.speed * 1.12, spreadRad: 1.75,
-          tick: this.tick, volleyIndex: volley, param0: 0, param1: 0,
-          emit: (ox, oy, ang, spd) => { this.spawnEnemyBullet(kunaiIdx, ex + ox, ey + oy, ang, spd, true, 0xff6b00); },
-        });
-        if (volley % 3 === 0) {
-          roseEm({
-            baseAngle: aim, count: isGrand100 ? 36 : 30, speed: atk.speed * 0.95, spreadRad: Math.PI * 2,
-            tick: this.tick, volleyIndex: volley, param0: 5, param1: 0.36,
-            emit: (ox, oy, ang, spd) => { this.spawnEnemyBullet(petalIdx, ex + ox, ey + oy, ang, spd, true, 0xff2a55); },
-          });
-        }
-        if (volley % 4 === 0) {
-          const lockAng = this.enemies.p3[eRow]! || aim;
-          this.spawnEnemyBullet(lanceIdx, ex, ey, lockAng - 0.16, 460, true);
-          this.spawnEnemyBullet(lanceIdx, ex, ey, lockAng + 0.16, 460, true);
-          if (isGrand100) this.spawnEnemyBullet(lanceIdx, ex, ey, lockAng, 490, true);
-        }
-        if (volley % 2 === 0) {
-          emitSideCurtain(redIdx, isGrand100 ? 6 : 4, atk.speed * 0.92, 0xff2247);
-        }
-      } else if (phase === 2) {
-        // Phase 2 (Spell Card III): Counter-Rotating Crimson/Amber Spiral + Symmetrical 5-Point Star Polygon Waves!
-        spiralEm({
-          baseAngle: aim, count: isGrand100 ? 7 : 6, speed: atk.speed * 0.95, spreadRad: Math.PI * 2,
-          tick: this.tick, volleyIndex: volley, param0: 0.22, param1: 1,
-          emit: (ox, oy, ang, spd) => { this.spawnEnemyBullet(volley % 2 === 0 ? redIdx : sqIdx, ex + ox, ey + oy, ang, spd, true); },
-        });
-        if (volley % 3 === 0) {
-          starEm({
-            baseAngle: aim, count: isGrand100 ? 40 : 34, speed: atk.speed * 1.02, spreadRad: Math.PI * 2,
-            tick: this.tick, volleyIndex: volley, param0: 5, param1: 0.45,
-            emit: (ox, oy, ang, spd) => { this.spawnEnemyBullet(starIdx, ex + ox, ey + oy, ang, spd, true, 0xff3b30); },
-          });
-        }
-        if (volley % 2 === 1) {
-          emitSideCurtain(rosetteIdx, isGrand100 ? 8 : 6, atk.speed * 1.0, 0xff7b00);
-        }
-      } else {
-        // Phase 3 (Final Ritual IV): GRAND FINALE — 8-Arm Dual Star/Pearl Spiral + Safe-Gap Rosette Rings + Twin Anchors + Tri-Lance!
-        spiralEm({
-          baseAngle: aim, count: isGrand100 ? 9 : 8, speed: atk.speed * 0.94, spreadRad: Math.PI * 2,
-          tick: this.tick, volleyIndex: volley, param0: 0.18, param1: 1,
-          emit: (ox, oy, ang, spd) => { this.spawnEnemyBullet(starIdx, ex + ox, ey + oy, ang, spd, true, 0xff2247); },
-        });
-        if (volley % 3 === 0) {
-          ringEm({
-            baseAngle: aim, count: isGrand100 ? 36 : 30, speed: atk.speed * 0.84, spreadRad: Math.PI * 2,
-            tick: this.tick, volleyIndex: volley, param0: Math.PI * 0.24, param1: 0.17,
-            emit: (ox, oy, ang, spd) => { this.spawnEnemyBullet(rosetteIdx, ex + ox, ey + oy, ang, spd, true, 0xff6b00); },
-          });
-        }
-        if (volley % 2 === 0) {
-          emitSideCurtain(kunaiIdx, isGrand100 ? 8 : 6, atk.speed * 0.98, 0xff2e63);
-        }
-        if (volley % 4 === 0) {
-          const lockAng = this.enemies.p3[eRow]! || aim;
-          this.spawnEnemyBullet(lanceIdx, ex, ey, lockAng, 480, true);
-          this.spawnEnemyBullet(lanceIdx, ex, ey, lockAng - 0.24, 450, true);
-          this.spawnEnemyBullet(lanceIdx, ex, ey, lockAng + 0.24, 450, true);
-        }
-      }
-      return;
-    }
-
-    // ---- 2-PHASE WIDE-COVERAGE ELITE BARRAGES ----
-    const emitter = this.catalog.emitters[cdef.attackEmitterIndex]!;
-    const finalAim = isSniper && this.enemies.p3[eRow] !== 0 ? this.enemies.p3[eRow]! : aim;
-    const count = isElite && phase >= 1 ? Math.round(atk.count * 1.45) : atk.count;
-
-    emitter({
-      baseAngle: finalAim,
-      count,
-      speed: atk.speed * (isElite && phase >= 1 ? 1.08 : 1.0),
-      spreadRad: isElite && phase >= 1 ? Math.min(Math.PI * 2, atk.spreadRad * 1.3) : atk.spreadRad,
-      tick: this.tick,
-      volleyIndex: volley,
-      param0: isElite ? 5 : 0,
-      param1: 0.32,
-      emit: (ox, oy, ang, spd) => {
-        this.spawnEnemyBullet(cdef.attackBulletIndex, ex + ox, ey + oy, ang, spd);
-      },
-    });
-
-    // Elite Phase 1 (Enraged): add sweeping counter-wing / spiral secondary layer for big screen pressure!
-    if (isElite && phase >= 1) {
-      const wingEm = this.catalog.emitters[this.catalog.emitterById.get('emit.wing_mirror') ?? 0]!;
-      wingEm({
-        baseAngle: aim,
-        count: 8,
-        speed: atk.speed * 0.92,
-        spreadRad: 1.7,
-        tick: this.tick,
-        volleyIndex: volley,
-        param0: 0,
-        param1: 0,
-        emit: (ox, oy, ang, spd) => {
-          this.spawnEnemyBullet(redIdx, ex + ox, ey + oy, ang, spd);
-        },
-      });
-    }
+    stepMotionsForWorld(this);
   }
 
   private detonateKamikaze(eRow: number): void {
-    const ex = this.enemies.x[eRow]!;
-    const ey = this.enemies.y[eRow]!;
-    const redIdx = this.catalog.bulletById.get('bullet.enemy_red_orb') ?? -1;
-    if (redIdx >= 0 && this.enemyBullets.pool.count < 650) {
-      for (let i = 0; i < 6; i++) {
-        const a = (i / 6) * Math.PI * 2 + this.tick * 0.05;
-        this.spawnEnemyBullet(redIdx, ex, ey, a, 165);
-      }
-    }
-    this.cues.push({ kind: 'vfx.ring_burst', x: ex, y: ey, radius: 95, color: 0xff5722, intensity: 0.9, priority: 1 });
+    detonateKamikazeForWorld(this, eRow);
   }
 
   private stepCollisions(): void {
     stepWorldCollisions(this);
   }
 
-  private triggerBulletPayloads(bRow: number, trigger: 'onHit' | 'onKill' | 'onExpire', x: number, y: number, hitEnemyRow = -1): void {
+  /** @internal */ triggerBulletPayloads(bRow: number, trigger: 'onHit' | 'onKill' | 'onExpire', x: number, y: number, hitEnemyRow = -1): void {
     triggerBulletPayloadsForWorld(this, bRow, trigger, x, y, hitEnemyRow);
   }
 
-  private damagePlayer(amount: number): void {
+  /** @internal */ damagePlayer(amount: number): void {
     damagePlayerForWorld(this, amount);
   }
 
-  private computeNeedKills(): number {
-    const reduction = Math.min(0.30, this.momentumStreak * 0.03);
-    return Math.max(8, Math.round((18 + Math.floor(this.depth * 1.4)) * (1 - reduction)));
-  }
-
   private stepProgressionAndAutoGrowth(): void {
-    if (this.mode !== 'arcade') return;
-
-    // Evolution automation:
-    // - 'auto': picks branches & routine buffs seamlessly without pausing (pure AFK)
-    // - 'important' (default): ONLY lets important weapon-branch promotions trigger a 3-choice modal (with 15s cooldown);
-    //   repetitive routine stat buffs auto-execute silently via player's chosen buffStrategy!
-    if (this.evolution.credits > 0 && !this.evolution.pendingChoices) {
-      const hasImportantBranch = this.evolution.hasUnlockableBranch(this.catalog, this.buildEvolutionWeaponSnapshots());
-      if (this.autoEvolutionMode === 'auto') {
-        if (hasImportantBranch) {
-          if (this.openEvolutionModal(false, false)) {
-            const choices: readonly import('./types').EvolutionChoiceCard[] = this.evolution.pendingChoices ?? [];
-            let bestIdx = 0;
-            let bestScore = -1;
-            for (let i = 0; i < choices.length; i++) {
-              const c = choices[i]!;
-              let s = c.kind === 'branch_promote' ? 12 : 4;
-              if (this.buffStrategy === 'offense' && c.buffKey === 'damage') s += 5;
-              if (this.buffStrategy === 'cadence' && (c.buffKey === 'fire_rate' || c.buffKey === 'beam_split')) s += 5;
-              if (this.buffStrategy === 'graze' && c.buffKey === 'graze_overdrive') s += 5;
-              if (this.autoPlayPreset === 'prism_tesla' && (c.weaponId === 'weapon.prism_cannon' || c.weaponId === 'weapon.arc_cannon')) s += 4;
-              if (s > bestScore) {
-                bestScore = s;
-                bestIdx = i;
-              }
-            }
-            const picked = choices[bestIdx];
-            if (this.chooseEvolution(bestIdx) && picked) {
-              this.lastAutoPurchaseText = `自动进化 · ${picked.title}`;
-            }
-          }
-        } else {
-          const applied = this.evolution.applyAutoBuffByStrategy(this.buffStrategy, this.rng.stream('evolution'));
-          if (applied) {
-            this.lastAutoPurchaseText = `流派强化 · ${applied.title} (${applied.tag})`;
-            this.cues.push({ kind: 'vfx.float_text', x: this.playerX, y: this.playerY - 52, radius: 0, color: applied.colorHex, intensity: 0.95, priority: 1, label: `✦ ${applied.tag}` });
-          }
-        }
-      } else if (this.autoEvolutionMode === 'important' && !hasImportantBranch) {
-        // No important weapon branch available -> auto-apply routine buff by strategy without breaking combat flow!
-        const applied = this.evolution.applyAutoBuffByStrategy(this.buffStrategy, this.rng.stream('evolution'));
-        if (applied) {
-          this.lastAutoPurchaseText = `流派强化 · ${applied.title} (${applied.tag})`;
-          this.cues.push({ kind: 'sfx.upgrade_chime', x: this.playerX, y: this.playerY, radius: 0, color: applied.colorHex, intensity: 0.55, priority: 2 });
-          this.cues.push({ kind: 'vfx.float_text', x: this.playerX, y: this.playerY - 52, radius: 0, color: applied.colorHex, intensity: 1.0, priority: 1, label: `✦ 流派自动: ${applied.tag}` });
-        }
-      }
-    }
-
-    // Advance depth smoothly on non-gate depths (Elite Gate every 10, Boss Gate every 50/100)
-    const needKills = this.computeNeedKills();
-    const activeTempo = Math.max(1, this.grazeMult + (this.playerY < ARENA_HEIGHT * 0.66 ? 0.45 : 0));
-    const minStay = Math.max(30, Math.round((180 - this.momentumStreak * 8) / activeTempo));
-    const bossBlocking = this.depth % 50 === 0 && this.activeBossRow >= 0;
-    const eliteBlocking = this.depth % 10 === 0 && this.depth % 50 !== 0 && this.activeEliteCount > 0;
-    if (!this.farmCurrentDepth && !bossBlocking && !eliteBlocking && this.depthKills >= needKills && this.depthStayTicks >= minStay) {
-      this.depth++;
-      if (this.depth > this.maxDepthReached) this.maxDepthReached = this.depth;
-      this.depthKills = 0;
-      this.depthStayTicks = 0;
-      // Advancing to a new floor clears all hit warnings & ceasefire immediately!
-      this.hitWarnCount = 0;
-      this.ceasefireTicks = 0;
-      this.momentumStreak = Math.min(10, this.momentumStreak + 1);
-      this.cues.push({ kind: 'sfx.upgrade_chime', x: this.playerX, y: this.playerY, radius: 0, color: 0x38bdf8, intensity: 0.7, priority: 1 });
-    }
-
-    // Automatic GP Growth (every 20 ticks — skipped cleanly when player chooses 'manual_hold'!)
-    if (this.tick % 20 !== 0) return;
-    if (this.autoPlayPreset === 'manual_hold') return;
-
-    // 1. If player chose a target weapon to unlock, save GP specifically for it (if slot available)!
-    if (this.targetWeaponIdx >= 0) {
-      const targetDef = this.catalog.weapons[this.targetWeaponIdx]!;
-      const targetSt = this.weaponStates[this.targetWeaponIdx]!;
-      if (!targetSt.owned && !this.getWeaponLockReason(this.targetWeaponIdx)) {
-        bigFromNumber(targetDef.unlockCost, this.tmpA);
-        if (bigCompare(this.gp.m, this.gp.e, this.tmpA.m, this.tmpA.e) >= 0) {
-          bigSub(this.gp.m, this.gp.e, this.tmpA.m, this.tmpA.e, this.gp);
-          targetSt.owned = true;
-          targetSt.enabled = true;
-          targetSt.level = 1;
-          this.targetWeaponIdx = -1;
-          this.lastAutoPurchaseText = `解锁目标 · ${targetDef.shortName}`;
-          this.recomputeSynergies();
-          this.cues.push({ kind: 'sfx.upgrade_chime', x: this.playerX, y: this.playerY, radius: 0, color: targetDef.colorHex, intensity: 1.1, priority: 0 });
-        }
-        return; // Hold GP while saving for player's chosen weapon!
-      }
-      this.targetWeaponIdx = -1;
-    }
-
-    // 2. Auto-unlock affordable weapons ONLY within open Sub (max 3) & Boss-unlocked Ascended (max 4) slots!
-    const ch = this.getActiveCharacter();
-    let autoUnlockIdx = -1;
-    let bestUnlockPriority = Infinity;
-    for (let i = 0; i < this.weaponStates.length; i++) {
-      const st = this.weaponStates[i]!;
-      if (st.owned) continue;
-      if (this.getWeaponLockReason(i)) continue;
-      const wDef = this.catalog.weapons[i]!;
-      bigFromNumber(wDef.unlockCost * 1.1, this.tmpA);
-      if (bigCompare(this.gp.m, this.gp.e, this.tmpA.m, this.tmpA.e) >= 0) {
-        let pri = wDef.unlockCost;
-        if ((wDef.slotClass ?? 'sub') === 'ascended') pri *= 0.25; // Prioritize filling newly Boss-unlocked Ascended slot!
-        if (ch.incremental.recommendedSubIds.includes(wDef.id)) pri *= 0.55;
-        if ((this.autoPlayPreset === 'ascended_rush' || this.autoPlayPreset === 'prism_tesla') && (wDef.slotClass === 'ascended' || wDef.id === 'weapon.abyssal_tuning')) pri *= 0.45;
-        else if (this.autoPlayPreset === 'afk_defense' && (wDef.id === 'weapon.spirit_orbs' || wDef.id === 'weapon.aegis_pulse')) pri *= 0.35;
-        else if (this.autoPlayPreset === 'offense' && (wDef.id === 'weapon.sakura_dance' || wDef.id === 'weapon.moon_boomerang')) pri *= 0.45;
-        if (pri < bestUnlockPriority) {
-          bestUnlockPriority = pri;
-          autoUnlockIdx = i;
-        }
-      }
-    }
-    if (autoUnlockIdx >= 0) {
-      const wDef = this.catalog.weapons[autoUnlockIdx]!;
-      const st = this.weaponStates[autoUnlockIdx]!;
-      bigFromNumber(wDef.unlockCost, this.tmpA);
-      bigSub(this.gp.m, this.gp.e, this.tmpA.m, this.tmpA.e, this.gp);
-      st.owned = true;
-      st.enabled = true;
-      st.level = 1;
-      const slotTag = (wDef.slotClass ?? 'sub') === 'ascended' ? '进阶大招' : '副武器';
-      this.lastAutoPurchaseText = `装备${slotTag} · ${wDef.shortName}`;
-      this.recomputeSynergies();
-      this.cues.push({ kind: 'sfx.upgrade_chime', x: this.playerX, y: this.playerY, radius: 0, color: wDef.colorHex, intensity: 1.0, priority: 1 });
-      return;
-    }
-
-    // 3. Auto-upgrade Character Signature Main Weapon + equipped Sub/Ascended weapons weighted by strategy!
-    let bestIdx = -2; // -1 = Signature Main Weapon, >=0 = pool weapon
-    let bestScore = Infinity;
-    let bestCostM = 9.9;
-    let bestCostE = 999999;
-
-    const sigWeight =
-      this.autoPlayPreset === 'core_carry' ? 0.52 :
-      this.autoPlayPreset === 'ascended_rush' || this.autoPlayPreset === 'prism_tesla' ? 0.92 :
-      0.78;
-    this.computeSignatureCost(this.signatureLevel, this.tmpA);
-    if (bigCompare(this.gp.m, this.gp.e, this.tmpA.m, this.tmpA.e) >= 0) {
-      bestIdx = -1;
-      bestScore = this.signatureLevel * sigWeight;
-      bestCostM = this.tmpA.m;
-      bestCostE = this.tmpA.e;
-    }
-
-    for (let i = 0; i < this.weaponStates.length; i++) {
-      const st = this.weaponStates[i]!;
-      if (!st.owned || !st.enabled) continue;
-      const wDef = this.catalog.weapons[i]!;
-      this.computeWeaponLevelCost(st.level, this.tmpA);
-      if (bigCompare(this.gp.m, this.gp.e, this.tmpA.m, this.tmpA.e) >= 0) {
-        let weight = 1.0;
-        const isAsc = (wDef.slotClass ?? 'sub') === 'ascended';
-        if (this.autoPlayPreset === 'ascended_rush' || this.autoPlayPreset === 'prism_tesla') {
-          weight = isAsc ? 0.52 : 1.05;
-        } else if (this.autoPlayPreset === 'core_carry') {
-          weight = isAsc ? 0.82 : 1.15;
-        } else if (this.autoPlayPreset === 'offense') {
-          weight = wDef.baseDamage >= 24 ? 0.78 : 1.0;
-        } else if (this.autoPlayPreset === 'afk_defense') {
-          weight = (wDef.id === 'weapon.spirit_orbs' || wDef.id === 'weapon.aegis_pulse') ? 0.65 : 1.0;
-        } else {
-          // 'balanced'
-          weight = isAsc ? 0.82 : 0.95;
-        }
-        const score = st.level * weight;
-        if (score < bestScore) {
-          bestScore = score;
-          bestIdx = i;
-          bestCostM = this.tmpA.m;
-          bestCostE = this.tmpA.e;
-        }
-      }
-    }
-    if (bestIdx === -1) {
-      bigSub(this.gp.m, this.gp.e, bestCostM, bestCostE, this.gp);
-      this.signatureLevel++;
-      this.lastAutoPurchaseText = `升级专属 · ${ch.incremental.signatureShortName} → Lv.${this.signatureLevel}`;
-      this.recomputeSynergies();
-    } else if (bestIdx >= 0) {
-      bigSub(this.gp.m, this.gp.e, bestCostM, bestCostE, this.gp);
-      const upgraded = this.weaponStates[bestIdx]!;
-      upgraded.level++;
-      const wDef = this.catalog.weapons[bestIdx]!;
-      this.lastAutoPurchaseText = `升级 ${wDef.shortName} → Lv.${upgraded.level}`;
-      this.recomputeSynergies();
-    }
+    stepProgressionAndAutoGrowthForWorld(this);
   }
 
   // ---- Combat & Entity Helpers ----
 
-  private makeBeamHost(): BeamCombatHost {
+  /** @internal */ makeBeamHost(): BeamCombatHost {
     return {
       enemies: this.enemies,
       beams: this.beams,
@@ -3900,7 +2075,7 @@ export class GameWorld {
 
   private readonly nearestEnemyScratch = { x: 0, y: 0, handle: 0 };
 
-  private findNearestEnemy(x: number, y: number, maxRange: number): { x: number; y: number; handle: number } | null {
+  /** @internal */ findNearestEnemy(x: number, y: number, maxRange: number): { x: number; y: number; handle: number } | null {
     let bestD2 = maxRange * maxRange;
     let bestAi = -1;
     // Fast path using compact active-enemy cache if populated, else fallback scan
@@ -3941,7 +2116,7 @@ export class GameWorld {
     return this.nearestEnemyScratch;
   }
 
-  private recomputeSynergies(): void {
+  /** @internal */ recomputeSynergies(): void {
     for (let i = 0; i < this.catalog.synergies.length; i++) {
       const syn = this.catalog.synergies[i]!;
       let ok = true;
@@ -3988,7 +2163,7 @@ export class GameWorld {
     executeTouhouMissForWorld(this);
   }
 
-  private stepTouhouPlayerFire(): void {
+  /** @internal */ stepTouhouPlayerFire(): void {
     stepTouhouPlayerFireForWorld(this);
   }
 
@@ -4008,7 +2183,7 @@ export class GameWorld {
     proceedNextTouhouStageForWorld(this);
   }
 
-  private fireTouhouBossPattern(row: number): void {
+  /** @internal */ fireTouhouBossPattern(row: number): void {
     fireTouhouBossPatternForWorld(this, row);
   }
 
@@ -4026,346 +2201,7 @@ export class GameWorld {
   }
 
   getHudTelemetry(): HudTelemetry {
-    const ch = this.getActiveCharacter();
-    const subWeaponCap = this.getSubWeaponCap();
-    const subWeaponsEquipped = this.countEquippedBySlotClass('sub');
-    const ascendedWeaponCap = this.getAscendedWeaponCap();
-    const ascendedWeaponsEquipped = this.countEquippedBySlotClass('ascended');
-    const nextAscendedBossDepth = ascendedWeaponCap < MAX_ASCENDED_WEAPONS ? (ascendedWeaponCap + 1) * 50 : 0;
-
-    this.computeSignatureCost(this.signatureLevel, this.tmpA);
-    const sigCostText = formatBigNum(this.tmpA.m, this.tmpA.e);
-    const sigCanAfford = bigCompare(this.gp.m, this.gp.e, this.tmpA.m, this.tmpA.e) >= 0;
-
-    const characterSignature: HudCharacterSignatureState = {
-      characterId: ch.id,
-      displayName: ch.displayName,
-      title: ch.title,
-      archetype: ch.archetype,
-      weaponName: ch.incremental.signatureWeaponName,
-      shortName: ch.incremental.signatureShortName,
-      description: ch.incremental.signatureDescription,
-      passiveTag: ch.incremental.passiveTag,
-      colorHex: ch.themeColor,
-      level: this.signatureLevel,
-      upgradeCostText: sigCostText,
-      canAffordUpgrade: sigCanAfford,
-      effectiveCdSec: Math.round((this.lastSignatureCdTicks / 60) * 100) / 100,
-      overflowDmgMul: Math.round(this.lastSignatureOverflowMul * 100) / 100,
-      bombName: ch.touhou.bombName,
-      summary: ch.summary,
-    };
-
-    const weapons: HudWeaponState[] = this.catalog.weapons.map((def, i) => {
-      const st = this.weaponStates[i]!;
-      if (st.owned) {
-        this.computeWeaponLevelCost(st.level, this.tmpA);
-      } else {
-        bigFromNumber(def.unlockCost, this.tmpA);
-      }
-      const upCostText = formatBigNum(this.tmpA.m, this.tmpA.e);
-      const canAfford = bigCompare(this.gp.m, this.gp.e, this.tmpA.m, this.tmpA.e) >= 0;
-      return {
-        id: def.id,
-        name: def.name,
-        shortName: def.shortName,
-        slotClass: def.slotClass ?? 'sub',
-        colorHex: def.colorHex,
-        owned: st.owned,
-        enabled: st.enabled,
-        level: st.level,
-        unlockCost: def.unlockCost,
-        upgradeCostText: upCostText,
-        canAffordUpgrade: canAfford,
-        isTarget: this.targetWeaponIdx === i,
-        effectiveCdSec: Math.round(((this.weaponLastEffectiveCd[i] ?? def.fireIntervalTicks) / 60) * 100) / 100,
-        lockedReason: this.getWeaponLockReason(i),
-        branchMask: st.branchMask,
-        branches: def.branches.map((b) => ({
-          id: b.id,
-          name: b.name,
-          shortTag: b.shortTag,
-          description: b.description,
-          colorHex: b.colorHex,
-        })),
-      };
-    });
-
-    const synergies: HudSynergyState[] = this.catalog.synergies.map((syn, i) => ({
-      id: syn.id,
-      name: syn.name,
-      description: syn.description,
-      colorHex: syn.colorHex,
-      active: this.activeSynergies[i]!,
-      requirementLabel: syn.requiredWeaponIds
-        .map((id) => this.catalog.weapons[this.catalog.weaponById.get(id) ?? 0]?.shortName ?? id)
-        .join(' + '),
-    }));
-
-    const isTouhou = this.isTouhouRulesActive();
-    const bossActive = this.activeBossRow >= 0 && this.enemies.pool.alive[this.activeBossRow] === 1;
-    let bossName = '';
-    let bossHpFrac = 0;
-    let bossPhaseLabel = '';
-    let bossPhaseIndex = 0;
-    let bossTotalPhases = 4;
-    let bossInvulnerable = false;
-    if (bossActive) {
-      const r = this.activeBossRow;
-      bossHpFrac = bigRatio01(this.enemies.hpM[r]!, this.enemies.hpE[r]!, this.enemies.maxHpM[r]!, this.enemies.maxHpE[r]!);
-      bossPhaseIndex = this.enemies.bossPhase[r]!;
-      bossInvulnerable = this.enemies.invulnTicks[r]! > 0;
-      if (isTouhou) {
-        const stg = getTouhouStageScript(this.touhou.stageIndex);
-        const ph = getActiveTouhouPhaseDef(this) ?? stg.phases[0]!;
-        const isExtraMid = (this.touhou.stagePhase === 'midboss' && !this.touhou.practiceIsMidboss && Boolean(stg.midboss.extraPhases))
-          || this.touhou.practiceIsMidboss;
-        bossName = isExtraMid ? stg.midboss.displayName : stg.bossDisplayName;
-        const totalPhases = isExtraMid ? (stg.midboss.extraPhases?.length ?? 1) : stg.phases.length;
-        const phasePos = isExtraMid ? (this.touhou.practiceIsMidboss ? this.touhou.bossPhaseIndex : this.touhou.midbossPhaseIndex) : this.touhou.bossPhaseIndex;
-        bossTotalPhases = totalPhases;
-        const secLeft = Math.ceil(this.touhou.bossPhaseTimerTicks / 60);
-        bossPhaseLabel = ph.isSpellCard
-          ? `✦ ${ph.spellName} · ${secLeft}s`
-          : `${ph.spellName} (${phasePos + 1}/${totalPhases}) · ${secLeft}s`;
-      } else {
-        const bDef = this.catalog.enemies[this.enemies.defId[r]!]!.def;
-        const isHiddenInc =
-          bDef.id === 'enemy.boss_hidden_sugar_bao' || bDef.id === 'enemy.boss_hidden_derp_dragon';
-        bossName = (this.mode === 'arcade' && this.depth >= 250 && !isHiddenInc)
-          ? `${this.depth}层大主宰 · 幻界星主`
-          : bDef.name;
-        const phaseNames = bDef.phasePatternNames ?? ['秘阵 I', '秘阵 II', '秘阵 III', '终末秘阵 IV'];
-        const baseLabel = phaseNames[bossPhaseIndex] ?? phaseNames[0]!;
-        bossPhaseLabel = bossInvulnerable
-          ? `✦ 无敌转阶段 (${bossPhaseIndex + 1}/4) · ${baseLabel}`
-          : `阶段 ${bossPhaseIndex + 1}/4 · ${baseLabel}`;
-      }
-    }
-
-    const needKills = this.computeNeedKills();
-    const nextMilestone = Math.ceil(this.depth / 50) * 50;
-
-    // Compute next planned auto-purchase & target weapon saving progress
-    let nextAutoPurchaseText = this.autoPlayPreset === 'manual_hold' ? '攒钱手操中 · 点击 +1 手动升级' : '自动均衡升级中';
-    let targetSaveProgress01 = 0;
-    if (this.autoPlayPreset === 'manual_hold') {
-      targetSaveProgress01 = 1;
-    } else if (this.targetWeaponIdx >= 0 && !this.weaponStates[this.targetWeaponIdx]!.owned) {
-      const td = this.catalog.weapons[this.targetWeaponIdx]!;
-      bigFromNumber(td.unlockCost, this.tmpA);
-      targetSaveProgress01 = bigRatio01(this.gp.m, this.gp.e, this.tmpA.m, this.tmpA.e);
-      nextAutoPurchaseText = `攒钱解锁 ${td.shortName} (${Math.round(targetSaveProgress01 * 100)}%)`;
-    } else {
-      let nextIdx = -1;
-      let bestScore = Infinity;
-      let nextCostText = '';
-      for (let i = 0; i < this.weaponStates.length; i++) {
-        const st = this.weaponStates[i]!;
-        if (!st.owned) continue;
-        const wDef = this.catalog.weapons[i]!;
-        let weight = 1.0;
-        if (this.autoPlayPreset === 'prism_tesla' && wDef.category === 'signature') weight = 0.55;
-        else if (this.autoPlayPreset === 'offense' && wDef.baseDamage >= 24) weight = 0.72;
-        else if (
-          this.autoPlayPreset === 'afk_defense' &&
-          (wDef.id === 'weapon.spirit_orbs' || wDef.id === 'weapon.pale_singularity' || wDef.id === 'weapon.aegis_pulse')
-        ) weight = 0.55;
-        const score = st.level * weight;
-        if (score < bestScore) {
-          bestScore = score;
-          nextIdx = i;
-          bigPowBase(1.22, st.level - 1, this.tmpA);
-          bigMulScalar(this.tmpA.m, this.tmpA.e, 18, this.tmpA);
-          nextCostText = formatBigNum(this.tmpA.m, this.tmpA.e);
-          targetSaveProgress01 = bigRatio01(this.gp.m, this.gp.e, this.tmpA.m, this.tmpA.e);
-        }
-      }
-      if (nextIdx >= 0) {
-        const nw = this.catalog.weapons[nextIdx]!;
-        nextAutoPurchaseText = `下笔: ${nw.shortName} Lv.${this.weaponStates[nextIdx]!.level + 1} (${nextCostText}GP)`;
-      }
-    }
-
-    const pMods = computePrestigeModifiers(this.prestige);
-    const pendingShards = this.mode === 'arcade' ? calcPrestigeReward(this.depth, this.runMilestonesCleared) : 0;
-    let touhouHud: TouhouHudState | null = null;
-    if (isTouhou) {
-      const th = this.touhou;
-      const stg = getTouhouStageScript(th.stageIndex);
-      const ph = getActiveTouhouPhaseDef(this) ?? stg.phases[0]!;
-      const dlgLines = resolveTouhouPreFightDialogue(stg, this.playerCharacterId);
-      const dlg = th.stagePhase === 'dialogue' ? dlgLines[th.dialogueLineIdx] : undefined;
-      const isExtraMid = (th.stagePhase === 'midboss' && !th.practiceIsMidboss && Boolean(stg.midboss.extraPhases))
-        || th.practiceIsMidboss;
-      const activeCharId = isExtraMid ? stg.midboss.characterId : stg.bossCharacterId;
-      const activeDisplayName = isExtraMid ? stg.midboss.displayName : stg.bossDisplayName;
-      const fakeoutActive = bossActive && Boolean(ph.fakeoutAdultTicks && this.enemies.phaseElapsedTicks[this.activeBossRow]! < ph.fakeoutAdultTicks);
-      const activeTier: 'q' | 'chibi' | 'adult' = fakeoutActive ? 'adult' : (isExtraMid ? stg.midboss.tier : stg.bossTier);
-      const endingScript = th.stagePhase === 'victory'
-        ? resolveTouhouEndingScript({
-            isExtra: Boolean(stg.isExtra),
-            continued: th.continued,
-            difficulty: th.difficulty,
-            playerCharacterId: this.playerCharacterId,
-            spellsCaptured: th.spellsCapturedRun,
-            spellsSeen: th.spellsSeenRun,
-          })
-        : null;
-      touhouHud = {
-        difficulty: th.difficulty,
-        difficultyLabel: stg.isExtra ? 'Extra · 极限' : TOUHOU_DIFFICULTIES[th.difficulty].label,
-        stageNumber: stg.stageNumber,
-        stageTitle: stg.stageTitle,
-        stageSubtitle: stg.stageSubtitle,
-        stagePhase: th.stagePhase,
-        lives: th.lives,
-        spareLives: Math.max(0, th.lives - 1),
-        bombs: th.bombs,
-        lifePieces: th.lifePieces,
-        bombPieces: th.bombPieces,
-        power: th.power,
-        score: th.score,
-        continued: th.continued,
-        continueCount: th.continueCount,
-        deathbombActive: th.deathbombTicks > 0,
-        respawning: th.respawnFlyTicks > 0,
-        bombActive: th.bombActiveTicks > 0,
-        bossCharacterId: activeCharId,
-        bossDisplayName: activeDisplayName,
-        bossTier: activeTier,
-        isExtra: Boolean(stg.isExtra),
-        dialogueSpeaker: dlg?.speaker ?? null,
-        dialogueText: dlg?.text ?? '',
-        dialogueLineIndex: th.stagePhase === 'dialogue' ? th.dialogueLineIdx : 0,
-        dialogueTotalLines: dlgLines.length,
-        endingBadge: endingScript?.badge ?? '',
-        endingTitle: endingScript?.title ?? '',
-        endingLines: endingScript?.lines ?? [],
-        isSpellCard: bossActive && ph.isSpellCard,
-        spellId: bossActive && ph.isSpellCard ? (ph.spellId ?? null) : null,
-        spellName: ph.spellName,
-        spellTimerSec: Math.ceil(th.bossPhaseTimerTicks / 60),
-        spellBonusValue: ph.baseBonus,
-        spellFailed: th.spellMissedOrBombed,
-        lastSpellResultText: th.lastSpellResultTicks > 0 ? th.lastSpellResultText : '',
-        lastSpellResultSuccess: th.lastSpellResultSuccess,
-        spellsSeenRun: th.spellsSeenRun,
-        spellsCapturedRun: th.spellsCapturedRun,
-        stageClearBonus: th.stageClearBonus,
-        practiceSpellId: th.practiceSpellId,
-        lastBombCutinTick: th.lastBombCutinTick,
-        lastBombCutinName: th.lastBombCutinName,
-        lastBombCutinColor: th.lastBombCutinColor,
-      };
-    }
-
-    return {
-      tick: this.tick,
-      mode: this.mode,
-      labRuleSim: this.labRuleSim,
-      paused: this.paused,
-      playerCharacterId: ch.id,
-      characterSignature,
-      subWeaponCap,
-      subWeaponsEquipped,
-      ascendedWeaponCap,
-      ascendedWeaponsEquipped,
-      ascendedWeaponMax: MAX_ASCENDED_WEAPONS,
-      nextAscendedBossDepth,
-      depth: this.depth,
-      nextMilestone,
-      depthProgress01: Math.min(1, this.depthKills / Math.max(1, needKills)),
-      farmCurrentDepth: this.farmCurrentDepth,
-      directorPhase: this.director.phase,
-      kills: this.totalKills,
-      level: this.level,
-      xpFrac: Math.min(1, this.xp / Math.max(1, this.xpNext)),
-      hpFrac: 1,
-      shieldFrac: 0,
-      hitWarnCount: this.hitWarnCount,
-      hitWarnMax: pMods.hitToleranceMax,
-      ceasefireTicks: this.ceasefireTicks,
-      ceasefireTotalTicks: this.ceasefireTotalTicks,
-      debuffDamagePenaltyFrac: Math.min(0.6, this.hitWarnCount * 0.10),
-      purifyMagnetTicks: this.purifyMagnetTicks,
-      gpText: formatBigNum(this.gp.m, this.gp.e),
-      dpsText: formatBigNum(this.dpsEstimate.m, this.dpsEstimate.e),
-      grazeCount: this.grazeCount,
-      grazeMult: this.grazeMult,
-      overdriveFrac: this.overdriveTicks > 0 ? this.overdriveTicks / 300 : this.overdriveEnergy / 100,
-      overdriveActive: this.overdriveTicks > 0,
-      autoOverdrive: this.autoOverdrive,
-      focusActive: this.playerFocus,
-      autoPlayPreset: this.autoPlayPreset,
-      autoEvolutionMode: this.autoEvolutionMode,
-      buffStrategy: this.buffStrategy,
-      hasImportantEvolution: this.hasImportantEvolutionPending(),
-      momentumStreak: this.momentumStreak,
-      lastAutoPurchaseText: this.lastAutoPurchaseText,
-      nextAutoPurchaseText,
-      targetSaveProgress01,
-      milestoneBonusMult: this.milestoneBonusMult,
-      evolutionCredits: this.evolution.credits,
-      maxEvolutionCredits: MAX_EVOLUTION_CREDITS,
-      pendingEvolutionChoices: this.evolution.pendingChoices,
-      pendingAscendedChoices: this.pendingAscendedChoices,
-      buffs: this.evolution.getBuffSummary(),
-      playerBulletCount: this.playerBullets.pool.count,
-      enemyBulletCount: this.enemyBullets.pool.count,
-      beamCount: this.beams.pool.count,
-      enemyCount: this.enemies.pool.count,
-      pickupCount: this.pickups.pool.count,
-      bossActive,
-      bossName,
-      bossHpFrac,
-      bossPhaseLabel,
-      bossPhaseIndex,
-      bossTotalPhases,
-      bossInvulnerable,
-      spellBannerText: this.spellBannerText,
-      spellBannerAlpha: Math.min(1, this.spellBannerTicks / 30),
-      weapons,
-      synergies,
-      weaponStats: [
-        ...(this.mode === 'arcade'
-          ? [{
-              id: `signature.${ch.id}`,
-              shortName: `★${ch.incremental.signatureShortName}`,
-              colorHex: ch.themeColor,
-              damageText: formatBigNum(this.signatureDmgM, this.signatureDmgE),
-              shareFrac: this.totalDamage.m > 0
-                ? bigRatio01(this.signatureDmgM, this.signatureDmgE, this.totalDamage.m, this.totalDamage.e)
-                : 0,
-            }]
-          : []),
-        ...this.catalog.weapons.map((w, i) => ({
-          id: w.id,
-          shortName: w.shortName,
-          colorHex: w.colorHex,
-          damageText: formatBigNum(this.weaponDmgM[i]!, this.weaponDmgE[i]!),
-          shareFrac: this.totalDamage.m > 0
-            ? bigRatio01(this.weaponDmgM[i]!, this.weaponDmgE[i]!, this.totalDamage.m, this.totalDamage.e)
-            : 0,
-        })),
-      ].sort((a, b) => b.shareFrac - a.shareFrac),
-      career: {
-        maxDepthReached: this.mode === 'sandbox' ? this.maxDepthReached : Math.max(this.maxDepthReached, this.depth),
-        maxGrazeCount: this.mode === 'sandbox' ? this.maxGrazeCount : Math.max(this.maxGrazeCount, this.grazeCount),
-        totalKillsAllTime: this.mode === 'sandbox' ? this.totalKillsAllTime : Math.max(this.totalKillsAllTime, this.totalKills),
-        milestonesCleared: Array.from(this.milestonesCleared).sort((a, b) => a - b),
-      },
-      prestige: {
-        shards: this.prestige.shards,
-        totalShardsEarned: this.prestige.totalShardsEarned,
-        rebirthCount: this.prestige.rebirthCount,
-        pendingShards,
-        canRebirth: this.mode === 'arcade' && this.depth >= PRESTIGE_UNLOCK_DEPTH && pendingShards > 0,
-        upgrades: { ...this.prestige.upgrades },
-      },
-      touhou: touhouHud,
-      totalDamageDealt: { m: this.totalDamage.m, e: this.totalDamage.e },
-    };
+    return buildHudTelemetryForWorld(this);
   }
 
   /** Deterministic state digest for automated double-run verification. */

@@ -688,7 +688,7 @@ export function stepTouhouStageDirectorForWorld(host: TouhouDirectorHost): void 
   }
 }
 
-export function getActiveTouhouPhaseDef(host: TouhouDirectorHost): BossPhaseDef | undefined {
+export function getActiveTouhouPhaseDef(host: Pick<TouhouDirectorHost, 'touhou'>): BossPhaseDef | undefined {
   const th = host.touhou;
   const stage = getTouhouStageScript(th.stageIndex);
   if (th.practiceIsMidboss && stage.midboss.extraPhases) {
