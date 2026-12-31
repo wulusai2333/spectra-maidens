@@ -687,6 +687,8 @@ export interface GameSaveState {
     readonly totalEarned: number;
     readonly buffs: EvolutionBuffSummary;
   };
+  /** Optional deterministic PRNG root seed so lazily initialized post-load streams remain identical across worlds. */
+  readonly rngSeed?: number;
   /** Optional deterministic PRNG stream states for exact post-load reproducibility. */
   readonly rngState?: Record<string, readonly [number, number, number, number]>;
 }

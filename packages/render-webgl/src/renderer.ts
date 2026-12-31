@@ -196,7 +196,12 @@ export class WebGLDanmakuRenderer {
       canvas.getContext('webgl2');
     if (!gl) throw new Error('WebGL2 is required to render this game.');
     this.gl = gl;
-    this.initGlResources();
+    try {
+      this.initGlResources();
+    } catch (err) {
+      this.releaseCoreGlResources();
+      throw err;
+    }
 
     this.onContextLost = (e: Event) => {
       e.preventDefault();

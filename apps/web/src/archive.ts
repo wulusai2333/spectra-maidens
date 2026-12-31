@@ -393,31 +393,71 @@ function classifyStorageError(err: unknown): 'quota_exceeded' | 'storage_error' 
   return 'storage_error';
 }
 
-/**
- * Validates that a parsed JSON value has actual ArchiveStore schema shape.
- * Rejects empty objects `{}`, arrays `[]`, primitives, and malformed container types
- * so corrupted primary slots properly fall back to backup without clobbering it.
- */
-export function isValidArchiveObject(raw: unknown): raw is Partial<ArchiveStore> {
-  if (!isPlainObject(raw)) return false;
-  const hasCanonicalField =
-    isPlainObject(raw.touhouRecords) ||
-    isPlainObject(raw.touhouExtraRecord) ||
-    Array.isArray(raw.spellsSeen) ||
-    Array.isArray(raw.spellsCaptured) ||
-    Array.isArray(raw.aiSpellsCaptured) ||
-    Array.isArray(raw.touhouManualTop) ||
-    Array.isArray(raw.incrementalTop);
-  if (!hasCanonicalField) return false;
-  if (raw.touhouRecords !== undefined && !isPlainObject(raw.touhouRecords)) return false;
-  if (raw.touhouExtraRecord !== undefined && !isPlainObject(raw.touhouExtraRecord)) return false;
-  if (raw.spellsSeen !== undefined && !Array.isArray(raw.spellsSeen)) return false;
-  if (raw.spellsCaptured !== undefined && !Array.isArray(raw.spellsCaptured)) return false;
-  if (raw.aiSpellsCaptured !== undefined && !Array.isArray(raw.aiSpellsCaptured)) return false;
-  if (raw.touhouManualTop !== undefined && !Array.isArray(raw.touhouManualTop)) return false;
-  if (raw.incrementalTop !== undefined && !Array.isArray(raw.incrementalTop)) return false;
-  if (raw.touhouAiBest !== undefined && raw.touhouAiBest !== null && !isPlainObject(raw.touhouAiBest)) {
+function isValidDifficultyRecordObject(val: unknown): boolean {
+  if (!isPlainObject(val)) return false;
+  if (typeof val.hiScore !== 'number' || !Number.isFinite(val.hiScore) || val.hiScore < 0) return false;
+  if (typeof val.cleared !== 'boolean' || typeof val.oneCC !== 'boolean') return false;
+  if (
+    val.aiHiScore !== undefined &&
+    (typeof val.aiHiScore !== 'number' || !Number.isFinite(val.aiHiScore) || val.aiHiScore < 0)
+  ) {
     return false;
+  }
+  if (val.aiCleared !== undefined && typeof val.aiCleared !== 'boolean') return false;
+  if (val.aiOneCC !== undefined && typeof val.aiOneCC !== 'boolean') return false;
+  return true;
+}
+
+function isStringArray(val: unknown): val is string[] {
+  return Array.isArray(val) && val.every((x) => typeof x === 'string');
+}
+
+/**
+ * Strictly validates that a parsed JSON value conforms to a complete ArchiveStore schema generation:
+ * - v1.0 legacy: `touhouRecords` (4 valid difficulties) + `spellsSeen` + `spellsCaptured`
+ * - v1.1 (`7141dc7`): v1.0 + `touhouExtraRecord` + `aiSpellsCaptured` (without Top-10 leaderboard fields)
+ * - v1.2 (current): v1.1 + `touhouManualTop` + `touhouAiBest` + `incrementalTop`
+ * Rejects empty objects `{}`, arrays `[]`, and truncated/partial objects like
+ * `{"spellsSeen":[]}`, `{"touhouRecords":{}}`, `{"touhouRecords":{"easy":[]}}`, or partial v1.1/v1.2 schemas
+ * so corrupted primary slots reliably fall back to backup without ever clobbering it.
+ */
+export function isValidArchiveObject(raw: unknown): raw is ArchiveStore {
+  if (!isPlainObject(raw)) return false;
+  if (!isPlainObject(raw.touhouRecords)) return false;
+  for (const diff of TOUHOU_DIFFICULTY_KEYS) {
+    if (!isValidDifficultyRecordObject(raw.touhouRecords[diff])) {
+      return false;
+    }
+  }
+  if (!isStringArray(raw.spellsSeen)) return false;
+  if (!isStringArray(raw.spellsCaptured)) return false;
+
+  const hasV11Extra = raw.touhouExtraRecord !== undefined;
+  const hasV11AiSpells = raw.aiSpellsCaptured !== undefined;
+  const hasAnyV11Field = hasV11Extra || hasV11AiSpells;
+
+  const hasV12ManualTop = raw.touhouManualTop !== undefined;
+  const hasV12AiBest = raw.touhouAiBest !== undefined;
+  const hasV12IncTop = raw.incrementalTop !== undefined;
+  const hasAnyV12Field = hasV12ManualTop || hasV12AiBest || hasV12IncTop;
+
+  // If either v1.1 or v1.2 fields are present, BOTH v1.1 fields must be present & valid
+  if (hasAnyV11Field || hasAnyV12Field) {
+    if (!isValidDifficultyRecordObject(raw.touhouExtraRecord)) return false;
+    if (!isStringArray(raw.aiSpellsCaptured)) return false;
+  }
+
+  // If ANY v1.2 leaderboard field is present, ALL 3 v1.2 fields must be present & valid
+  if (hasAnyV12Field) {
+    if (!Array.isArray(raw.touhouManualTop) || !raw.touhouManualTop.every((x) => isPlainObject(x))) {
+      return false;
+    }
+    if (!Array.isArray(raw.incrementalTop) || !raw.incrementalTop.every((x) => isPlainObject(x))) {
+      return false;
+    }
+    if (raw.touhouAiBest !== null && !isPlainObject(raw.touhouAiBest)) {
+      return false;
+    }
   }
   return true;
 }
@@ -782,6 +822,10 @@ export class RunSaveManager {
     }
   }
 
+  resetKnownSavedAt(): void {
+    this.lastKnownSavedAt = 0;
+  }
+
   restoreBackup(storage: StorageLike | null = getDefaultStorage()): {
     run: GameSaveState | null;
     archive: ArchiveStore;
@@ -870,6 +914,194 @@ export function importTransferCode(code: string): TransferImportResult {
   if (parsed.run && !run) {
     return { ok: false, error: 'invalid_payload' };
   }
-  const archive = parseArchiveJson(JSON.stringify(parsed.archive ?? {}));
+  if (parsed.archive !== undefined && !isValidArchiveObject(parsed.archive)) {
+    return { ok: false, error: 'invalid_payload' };
+  }
+  const archive = parsed.archive
+    ? parseArchiveJson(JSON.stringify(parsed.archive))
+    : createDefaultArchive();
   return { ok: true, run, archive };
+}
+
+export interface AtomicTransferImportResult {
+  readonly ok: boolean;
+  readonly reason?: 'invalid_payload' | 'tab_conflict' | 'storage_unavailable' | 'quota_exceeded' | 'storage_error';
+  readonly runBackupUpdated: boolean;
+  readonly archiveBackupUpdated: boolean;
+  /** True ONLY when every modified storage key was cleanly restored after a write failure. */
+  readonly rolledBack: boolean;
+  /** True when at least one storage slot was modified and rollback subsequently failed. */
+  readonly storageMayBeDirty: boolean;
+}
+
+/**
+ * Persists an imported transfer bundle (run + archive) atomically:
+ * validates payloads up front, snapshots existing storage slots, writes both slots,
+ * and rolls back storage without mutating in-memory world/archive state if either write fails.
+ * Reports exact rollback success so callers never claim storage is untouched if rollback also failed.
+ */
+export function applyAtomicTransferImport(opts: {
+  readonly run: GameSaveState | null | undefined;
+  readonly archive: ArchiveStore | undefined;
+  readonly runSaveMgr: RunSaveManager;
+  readonly targetArchive: ArchiveStore;
+  readonly applyRunToWorld?: (run: GameSaveState) => boolean;
+  readonly storage?: StorageLike | null;
+}): AtomicTransferImportResult {
+  const storage = opts.storage === undefined ? getDefaultStorage() : opts.storage;
+  if (!storage) {
+    return {
+      ok: false,
+      reason: 'storage_unavailable',
+      runBackupUpdated: false,
+      archiveBackupUpdated: false,
+      rolledBack: false,
+      storageMayBeDirty: false,
+    };
+  }
+
+  let cleanRun: GameSaveState | null = null;
+  if (opts.run) {
+    cleanRun = migrateRunSave(opts.run);
+    if (!cleanRun) {
+      return {
+        ok: false,
+        reason: 'invalid_payload',
+        runBackupUpdated: false,
+        archiveBackupUpdated: false,
+        rolledBack: false,
+        storageMayBeDirty: false,
+      };
+    }
+  }
+
+  let cleanArchive: ArchiveStore | null = null;
+  if (opts.archive) {
+    if (!isValidArchiveObject(opts.archive)) {
+      return {
+        ok: false,
+        reason: 'invalid_payload',
+        runBackupUpdated: false,
+        archiveBackupUpdated: false,
+        rolledBack: false,
+        storageMayBeDirty: false,
+      };
+    }
+    cleanArchive = parseArchiveJson(JSON.stringify(opts.archive));
+  }
+
+  let prevRunPrimary: string | null = null;
+  let prevRunBackup: string | null = null;
+  let prevArchPrimary: string | null = null;
+  let prevArchBackup: string | null = null;
+  try {
+    prevRunPrimary = storage.getItem(SAVE_STORAGE_KEY);
+    prevRunBackup = storage.getItem(SAVE_BACKUP_KEY);
+    prevArchPrimary = storage.getItem(ARCHIVE_STORAGE_KEY);
+    prevArchBackup = storage.getItem(ARCHIVE_BACKUP_KEY);
+  } catch (err) {
+    return {
+      ok: false,
+      reason: classifyStorageError(err),
+      runBackupUpdated: false,
+      archiveBackupUpdated: false,
+      rolledBack: false,
+      storageMayBeDirty: false,
+    };
+  }
+
+  const restoreKey = (key: string, prev: string | null): boolean => {
+    try {
+      if (prev === null) {
+        storage.removeItem(key);
+      } else {
+        storage.setItem(key, prev);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  let runTouched = false;
+  let archiveTouched = false;
+
+  const rollbackStorage = (): boolean => {
+    let allRestored = true;
+    if (runTouched) {
+      if (!restoreKey(SAVE_STORAGE_KEY, prevRunPrimary)) allRestored = false;
+      if (!restoreKey(SAVE_BACKUP_KEY, prevRunBackup)) allRestored = false;
+    }
+    if (archiveTouched) {
+      if (!restoreKey(ARCHIVE_STORAGE_KEY, prevArchPrimary)) allRestored = false;
+      if (!restoreKey(ARCHIVE_BACKUP_KEY, prevArchBackup)) allRestored = false;
+    }
+    opts.runSaveMgr.resetKnownSavedAt();
+    return allRestored;
+  };
+
+  let runBackupUpdated = false;
+  if (cleanRun) {
+    const runRes = opts.runSaveMgr.saveRun(cleanRun, {
+      updateBackup: true,
+      forceOverwrite: true,
+      storage,
+    });
+    if (!runRes.ok) {
+      return {
+        ok: false,
+        reason: runRes.reason ?? 'storage_error',
+        runBackupUpdated: false,
+        archiveBackupUpdated: false,
+        rolledBack: true,
+        storageMayBeDirty: false,
+      };
+    }
+    runTouched = true;
+    runBackupUpdated = !!runRes.backupUpdated;
+  }
+
+  let archiveBackupUpdated = false;
+  if (cleanArchive) {
+    const archRes = saveArchiveWithResult(cleanArchive, storage, { skipMerge: true });
+    if (!archRes.ok) {
+      const rolledBack = rollbackStorage();
+      return {
+        ok: false,
+        reason: archRes.reason ?? 'storage_error',
+        runBackupUpdated: false,
+        archiveBackupUpdated: false,
+        rolledBack,
+        storageMayBeDirty: runTouched && !rolledBack,
+      };
+    }
+    archiveTouched = true;
+    archiveBackupUpdated = !!archRes.backupUpdated;
+  }
+
+  // Only mutate in-memory world & archive AFTER all storage writes succeed
+  if (cleanRun && opts.applyRunToWorld) {
+    if (!opts.applyRunToWorld(cleanRun)) {
+      const rolledBack = rollbackStorage();
+      return {
+        ok: false,
+        reason: 'invalid_payload',
+        runBackupUpdated: false,
+        archiveBackupUpdated: false,
+        rolledBack,
+        storageMayBeDirty: (runTouched || archiveTouched) && !rolledBack,
+      };
+    }
+  }
+  if (cleanArchive) {
+    Object.assign(opts.targetArchive, cleanArchive);
+  }
+
+  return {
+    ok: true,
+    runBackupUpdated,
+    archiveBackupUpdated,
+    rolledBack: false,
+    storageMayBeDirty: false,
+  };
 }

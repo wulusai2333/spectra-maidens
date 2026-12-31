@@ -15,6 +15,7 @@
     "preview": "pnpm --filter @danmaku/web preview",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
+    "test:perf": "node -e \"process.env.RUN_PERF_BENCH='1'; import('node:child_process').then(m => process.exit(m.spawnSync('pnpm', ['exec', 'vitest', 'run', 'packages/engine/tests/m4-persistence-and-stress.test.ts'], { stdio: 'inherit', shell: true }).status ?? 1))\"",
     "check:boundaries": "node tools/check-boundaries.mjs",
     "check:assets": "node tools/check-assets.mjs",
     "pack:offline": "node tools/pack-offline.mjs"

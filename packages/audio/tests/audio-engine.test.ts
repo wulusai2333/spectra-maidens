@@ -141,21 +141,47 @@ describe('ArcadeAudioEngine', () => {
   let fakeCtx: FakeAudioContext;
   let intervalCalls: Array<{ fn: () => void; ms: number; id: number }> = [];
   let clearedIntervals: number[] = [];
-  let timeoutCallbacks: Array<{ fn: () => void; ms: number }> = [];
+  let timeoutCallbacks: Array<{ fn: () => void; ms: number; id: number; cleared: boolean }> = [];
+  let clearedTimeouts: number[] = [];
   let visibilityListeners: Array<() => void> = [];
   let hiddenFlag = false;
   let nowMs = 1000;
+
+  function flushActiveTimeouts(opts: { advanceAudioClock?: boolean } = {}): void {
+    const advanceAudioClock = opts.advanceAudioClock ?? true;
+    const pending = timeoutCallbacks.filter((t) => !t.cleared);
+    timeoutCallbacks = [];
+    if (advanceAudioClock && fakeCtx.state === 'running' && pending.length > 0) {
+      let maxMs = 0;
+      for (const t of pending) {
+        if (t.ms > maxMs) maxMs = t.ms;
+      }
+      fakeCtx.currentTime += maxMs / 1000 + 0.01;
+    }
+    for (const t of pending) t.fn();
+  }
+
+  function totalCreatedNodes(): number {
+    return (
+      fakeCtx.oscillators.length +
+      fakeCtx.bufferSources.length +
+      fakeCtx.gains.length +
+      fakeCtx.filters.length
+    );
+  }
 
   beforeEach(() => {
     fakeCtx = new FakeAudioContext();
     intervalCalls = [];
     clearedIntervals = [];
     timeoutCallbacks = [];
+    clearedTimeouts = [];
     visibilityListeners = [];
     hiddenFlag = false;
     nowMs = 1000;
 
     let nextIntervalId = 1;
+    let nextTimeoutId = 1;
     const fakeWindow = {
       AudioContext: function () {
         return fakeCtx;
@@ -169,8 +195,15 @@ describe('ArcadeAudioEngine', () => {
         clearedIntervals.push(id);
       },
       setTimeout: (fn: () => void, ms: number) => {
-        timeoutCallbacks.push({ fn, ms });
-        return timeoutCallbacks.length;
+        const id = nextTimeoutId++;
+        timeoutCallbacks.push({ fn, ms, id, cleared: false });
+        return id;
+      },
+      clearTimeout: (id: number) => {
+        clearedTimeouts.push(id);
+        for (const t of timeoutCallbacks) {
+          if (t.id === id) t.cleared = true;
+        }
       },
     };
 
@@ -300,16 +333,20 @@ describe('ArcadeAudioEngine', () => {
 
     for (const kind of allSfx) {
       nowMs += 1000;
-      for (const t of timeoutCallbacks) t.fn();
-      timeoutCallbacks = [];
+      flushActiveTimeouts();
       const beforeOsc = fakeCtx.oscillators.length;
+      const beforeNodes = totalCreatedNodes();
+      const activeBefore = engine.getActiveSfxNodes();
       engine.ingestCues([makeCue(kind, 1.0, 1.1)]);
       expect(fakeCtx.oscillators.length, `expected oscillator for ${kind}`).toBeGreaterThan(beforeOsc);
+      // Every single AudioNode (Oscillator + BufferSource + Gain + BiquadFilter) must be accounted 1:1!
+      const deltaCreated = totalCreatedNodes() - beforeNodes;
+      const deltaTracked = engine.getActiveSfxNodes() - activeBefore;
+      expect(deltaTracked, `exact AudioNode accounting mismatch for ${kind}`).toBe(deltaCreated);
     }
 
     // Cooldown throttling: immediate repeat of sfx.shot_pulse within 75ms must be suppressed
-    for (const t of timeoutCallbacks) t.fn();
-    timeoutCallbacks = [];
+    flushActiveTimeouts();
     const beforeThrottle = fakeCtx.oscillators.length;
     nowMs += 1000;
     engine.ingestCues([makeCue('sfx.shot_pulse')]);
@@ -319,10 +356,8 @@ describe('ArcadeAudioEngine', () => {
     engine.ingestCues([makeCue('sfx.shot_pulse')]);
     expect(fakeCtx.oscillators.length).toBe(afterFirst);
 
-    // Global 16-voice cap on voice-reserved SFX (e.g. sfx.pickup_collect)
-    // Release any prior queued voice timeouts first
-    for (const t of timeoutCallbacks) t.fn();
-    timeoutCallbacks = [];
+    // Global 32-node SFX cap (= 16 standard 2-node voices like sfx.pickup_collect)
+    flushActiveTimeouts();
 
     let playedCount = 0;
     for (let i = 0; i < 24; i++) {
@@ -333,8 +368,11 @@ describe('ArcadeAudioEngine', () => {
     }
     expect(playedCount).toBe(16);
 
-    // Once a voice timeout completes, a new voice can play again
-    timeoutCallbacks[0]!.fn();
+    // Once a voice timeout completes on the AudioContext timeline, a new voice can play again
+    const firstTimer = timeoutCallbacks.find((t) => !t.cleared)!;
+    firstTimer.cleared = true;
+    fakeCtx.currentTime += firstTimer.ms / 1000 + 0.01;
+    firstTimer.fn();
     nowMs += 100;
     const beforeAfterRelease = fakeCtx.oscillators.length;
     engine.ingestCues([makeCue('sfx.pickup_collect')]);
@@ -367,30 +405,127 @@ describe('ArcadeAudioEngine', () => {
     engine.dispose();
   });
 
-  it('[P2-05] enforces the 16-node polyphony cap on actual multi-oscillator SFX source nodes and clears on dispose', () => {
+  it('[P2-05] enforces exact total AudioNode budget across multi-node SFX (osc+gain+biquad) and BGM steps', () => {
     const engine = new ArcadeAudioEngine();
     engine.unlock();
 
-    // overdrive_burst creates 5 oscillators; 3 bursts reserve 15/16 nodes, 4th burst (needing 5) is blocked!
-    const oscStart = fakeCtx.oscillators.length;
+    // overdrive_burst creates 5 osc + 5 gain = 10 nodes; 3 bursts reserve 30/32 SFX nodes, 4th burst (needing 10) is blocked!
+    const nodesStart = totalCreatedNodes();
     for (let i = 0; i < 4; i++) {
       nowMs += 1000;
       engine.ingestCues([makeCue('sfx.overdrive_burst')]);
     }
-    expect(fakeCtx.oscillators.length - oscStart).toBe(15);
-    expect(engine.getActiveSfxVoices()).toBe(15);
+    expect(totalCreatedNodes() - nodesStart).toBe(30);
+    expect(engine.getActiveSfxNodes()).toBe(30);
+    expect(engine.getActiveSfxVoices()).toBe(30);
 
-    // Exactly 1 single-node SFX still fits (16/16), and a subsequent one is rejected
+    // Exactly 1 2-node SFX still fits (32/32), and a subsequent one is rejected
     nowMs += 1000;
     engine.ingestCues([makeCue('sfx.pickup_collect')]);
-    expect(fakeCtx.oscillators.length - oscStart).toBe(16);
-    expect(engine.getActiveSfxVoices()).toBe(16);
+    expect(totalCreatedNodes() - nodesStart).toBe(32);
+    expect(engine.getActiveSfxNodes()).toBe(32);
 
     nowMs += 1000;
     engine.ingestCues([makeCue('sfx.pickup_collect')]);
-    expect(fakeCtx.oscillators.length - oscStart).toBe(16);
+    expect(totalCreatedNodes() - nodesStart).toBe(32);
+
+    // BGM steps also track exact AudioNodes (osc + bufSrc + gain + biquad) and obey global maxTotalNodes (56)
+    engine.setState(false, true, 3, true);
+    const bgmStepFn = intervalCalls[intervalCalls.length - 1]!.fn;
+    const beforeBgmNodes = totalCreatedNodes();
+    for (let s = 0; s < 10; s++) {
+      bgmStepFn();
+      expect(engine.getActiveAudioNodes()).toBeLessThanOrEqual(engine.getMaxAudioNodes());
+    }
+    expect(engine.getActiveBgmNodes()).toBe(totalCreatedNodes() - beforeBgmNodes);
+    expect(engine.getActiveAudioNodes()).toBe(engine.getActiveSfxNodes() + engine.getActiveBgmNodes());
+    expect(engine.getActiveAudioNodes()).toBeLessThanOrEqual(engine.getMaxAudioNodes());
+
+    // Dispose cancels all pending timers via clearTimeout and resets all active counters to 0
+    const pendingBeforeDispose = timeoutCallbacks.filter((t) => !t.cleared).length;
+    expect(pendingBeforeDispose).toBeGreaterThan(0);
+    engine.dispose();
+    expect(clearedTimeouts.length).toBe(pendingBeforeDispose);
+    expect(engine.getActiveAudioNodes()).toBe(0);
+    expect(engine.getActiveSfxNodes()).toBe(0);
+    expect(engine.getActiveBgmNodes()).toBe(0);
+  });
+
+  it('[P1-audio-regression] never leaks active SFX budget when bossActive/extraMode toggles restart BGM interval', () => {
+    const engine = new ArcadeAudioEngine();
+    engine.unlock();
+    engine.setState(false, false, 0, false);
+
+    // Trigger repeated waves of SFX interleaved with Boss & Extra BGM state transitions.
+    // Previously, restartBgmInterval() cancelled pending SFX timers without decrementing active count,
+    // eventually permanently muting all SFX.
+    for (let round = 0; round < 6; round++) {
+      nowMs += 1000;
+      const before = fakeCtx.oscillators.length;
+      engine.ingestCues([makeCue('sfx.overdrive_burst')]); // 10 nodes
+      expect(fakeCtx.oscillators.length, `round ${round} SFX must not be muted`).toBe(before + 5);
+      expect(engine.getActiveSfxVoices()).toBe(10);
+
+      // Switch bossActive & extraMode -> restarts BGM interval; MUST NOT clear SFX timers!
+      engine.setState(false, round % 2 === 0, 2, round >= 3);
+      expect(clearedTimeouts.length).toBe(0);
+
+      // Original SFX timeout fires cleanly and restores active count to 0
+      flushActiveTimeouts();
+      expect(engine.getActiveSfxVoices()).toBe(0);
+      expect(engine.getActiveAudioNodes()).toBe(0);
+    }
 
     engine.dispose();
-    expect(engine.getActiveSfxVoices()).toBe(0);
+  });
+
+  it('[P2-audio-suspend] does not oversubscribe active AudioNode budget when wall timers fire during tab suspend with frozen AudioContext.currentTime', async () => {
+    const engine = new ArcadeAudioEngine();
+    engine.unlock();
+
+    // Fill 30/32 SFX nodes at ctx.currentTime = 1.0 (each overdrive_burst lasts 580ms -> releaseAt = 1.58s)
+    for (let i = 0; i < 3; i++) {
+      nowMs += 1000;
+      engine.ingestCues([makeCue('sfx.overdrive_burst')]);
+    }
+    expect(engine.getActiveSfxNodes()).toBe(30);
+
+    // Tab becomes hidden -> AudioContext suspends and ctx.currentTime freezes at 1.05s!
+    fakeCtx.currentTime = 1.05;
+    hiddenFlag = true;
+    visibilityListeners[0]!();
+    expect(fakeCtx.state).toBe('suspended');
+
+    // Wall-clock timers fire while tab is suspended -> budget MUST remain held (NOT released early!)
+    flushActiveTimeouts({ advanceAudioClock: false });
+    expect(engine.getActiveSfxNodes()).toBe(30);
+
+    // Tab becomes visible again -> ctx resumes, but ctx.currentTime is STILL 1.05s (< 1.58s)!
+    hiddenFlag = false;
+    visibilityListeners[0]!();
+    await Promise.resolve();
+    expect(fakeCtx.state).toBe('running');
+    expect(engine.getActiveSfxNodes()).toBe(30);
+
+    // Triggering another overdrive_burst immediately after resume MUST be blocked so active nodes never exceed 32!
+    const oscBefore = fakeCtx.oscillators.length;
+    nowMs += 1000;
+    engine.ingestCues([makeCue('sfx.overdrive_burst')]);
+    expect(fakeCtx.oscillators.length).toBe(oscBefore);
+    expect(engine.getActiveSfxNodes()).toBe(30);
+    expect(engine.getActiveAudioNodes()).toBeLessThanOrEqual(engine.getMaxAudioNodes());
+
+    // Once AudioContext.currentTime actually passes 1.58s, rescheduled timers release budget back to 0
+    fakeCtx.currentTime = 1.65;
+    flushActiveTimeouts({ advanceAudioClock: false });
+    expect(engine.getActiveSfxNodes()).toBe(0);
+
+    // New SFX now plays cleanly again
+    nowMs += 1000;
+    engine.ingestCues([makeCue('sfx.overdrive_burst')]);
+    expect(fakeCtx.oscillators.length).toBe(oscBefore + 5);
+    expect(engine.getActiveSfxNodes()).toBe(10);
+
+    engine.dispose();
   });
 });

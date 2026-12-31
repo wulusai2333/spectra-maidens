@@ -326,22 +326,78 @@ describe('Touhou Archive Manual vs AI Record Separation', () => {
     const mgr = new RunSaveManager();
     expect(mgr.loadRun(fakeStorage)?.depth).toBe(44);
 
-    // 2. P1-09: Empty {} or [] primary archive must fall back to backup AND never clobber valid backup on save
+    // 2. P1-09 + Legacy v1.0/v1.1 (7141dc7) upgrade compatibility:
+    // Complete v1.0 and v1.1 archives MUST load cleanly without losing progress!
+    const { isValidArchiveObject } = await import('../src/archive');
+    const v11LegacyArchive = {
+      touhouRecords: {
+        easy: { hiScore: 123_456, cleared: true, oneCC: true, aiHiScore: 0, aiCleared: false, aiOneCC: false },
+        normal: { hiScore: 654_321, cleared: true, oneCC: false, aiHiScore: 999_000, aiCleared: true, aiOneCC: true },
+        hard: { hiScore: 0, cleared: false, oneCC: false, aiHiScore: 0, aiCleared: false, aiOneCC: false },
+        lunatic: { hiScore: 0, cleared: false, oneCC: false, aiHiScore: 0, aiCleared: false, aiOneCC: false },
+      },
+      touhouExtraRecord: { hiScore: 777_000, cleared: true, oneCC: true, aiHiScore: 0, aiCleared: false, aiOneCC: false },
+      spellsSeen: ['spell.s1_1', 'spell.ex_5'],
+      spellsCaptured: ['spell.s1_1'],
+      aiSpellsCaptured: ['spell.ex_5'],
+    };
+    expect(isValidArchiveObject(v11LegacyArchive)).toBe(true);
+    mem.clear();
+    mem.set(ARCHIVE_STORAGE_KEY, JSON.stringify(v11LegacyArchive));
+    const loadedV11 = loadArchive(fakeStorage);
+    expect(loadedV11.touhouRecords.easy.hiScore).toBe(123_456);
+    expect(loadedV11.touhouRecords.normal.aiHiScore).toBe(999_000);
+    expect(loadedV11.touhouExtraRecord.cleared).toBe(true);
+    expect(loadedV11.spellsCaptured).toEqual(['spell.s1_1']);
+    expect(loadedV11.aiSpellsCaptured).toEqual(['spell.ex_5']);
+    expect(loadedV11.touhouManualTop).toEqual([]);
+    expect(loadedV11.touhouAiBest).toBeNull();
+    expect(loadedV11.incrementalTop).toEqual([]);
+
+    const v10LegacyArchive = {
+      touhouRecords: v11LegacyArchive.touhouRecords,
+      spellsSeen: ['spell.s1_1'],
+      spellsCaptured: ['spell.s1_1'],
+    };
+    expect(isValidArchiveObject(v10LegacyArchive)).toBe(true);
+    mem.set(ARCHIVE_STORAGE_KEY, JSON.stringify(v10LegacyArchive));
+    expect(loadArchive(fakeStorage).touhouRecords.easy.hiScore).toBe(123_456);
+
+    // Empty {}/[] OR truncated partial-field primary archives must fall back to backup AND never clobber valid backup
     const realBackup = createDefaultArchive();
     realBackup.touhouRecords.lunatic.hiScore = 7_777_777;
     realBackup.touhouRecords.lunatic.cleared = true;
     realBackup.spellsCaptured.push('spell.s6_final');
     const realBackupJson = JSON.stringify(realBackup);
 
-    for (const emptyPrimary of ['{}', '[]']) {
+    const truncatedPrimaries = [
+      '{}',
+      '[]',
+      '{"spellsSeen":[]}',
+      '{"touhouRecords":{}}',
+      '{"touhouRecords":{"easy":[]}}',
+      '{"touhouRecords":{"easy":{"hiScore":0,"cleared":false,"oneCC":false}}}',
+      JSON.stringify({
+        touhouRecords: realBackup.touhouRecords,
+        spellsSeen: [],
+        spellsCaptured: [],
+        touhouExtraRecord: {},
+      }),
+      JSON.stringify({
+        ...v11LegacyArchive,
+        touhouManualTop: [], // partial v1.2 missing touhouAiBest & incrementalTop
+      }),
+    ];
+
+    for (const badPrimary of truncatedPrimaries) {
       mem.set(ARCHIVE_BACKUP_KEY, realBackupJson);
-      mem.set(ARCHIVE_STORAGE_KEY, emptyPrimary);
+      mem.set(ARCHIVE_STORAGE_KEY, badPrimary);
 
       const loaded = loadArchive(fakeStorage);
-      expect(loaded.touhouRecords.lunatic.hiScore).toBe(7_777_777);
-      expect(loaded.spellsCaptured).toContain('spell.s6_final');
+      expect(loaded.touhouRecords.lunatic.hiScore, `primary=${badPrimary}`).toBe(7_777_777);
+      expect(loaded.spellsCaptured, `primary=${badPrimary}`).toContain('spell.s6_final');
 
-      // Saving a new archive while primary is '{}' / '[]' must NOT overwrite ARCHIVE_BACKUP_KEY with '{}' / '[]'
+      // Saving a new archive while primary is invalid/truncated must NOT overwrite ARCHIVE_BACKUP_KEY
       const nextStore = createDefaultArchive();
       nextStore.touhouRecords.easy.hiScore = 123_456;
       const saveRes = saveArchiveWithResult(nextStore, fakeStorage);
@@ -383,5 +439,132 @@ describe('Touhou Archive Manual vs AI Record Separation', () => {
       { updateBackup: true, forceOverwrite: true, storage: quotaStorage },
     );
     expect(quotaRunRes).toEqual({ ok: false, reason: 'quota_exceeded', backupUpdated: false });
+
+    // 4. P1-08 Atomic transfer import: if archive slot fails after run slot succeeds, BOTH storage AND memory roll back!
+    const { applyAtomicTransferImport } = await import('../src/archive');
+    const atomicMem = new Map<string, string>();
+    const initialRunJson = JSON.stringify({
+      v: 1,
+      tabId: 'init',
+      savedAt: 1000,
+      data: { version: 1, depth: 25, level: 8 },
+    });
+    const initialArch = createDefaultArchive();
+    initialArch.touhouRecords.normal.hiScore = 500_000;
+    const initialArchJson = JSON.stringify(initialArch);
+    atomicMem.set(SAVE_STORAGE_KEY, initialRunJson);
+    atomicMem.set(ARCHIVE_STORAGE_KEY, initialArchJson);
+
+    let failArchiveWrite = true;
+    const partialFailStorage = {
+      getItem: (k: string) => atomicMem.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (failArchiveWrite && k === ARCHIVE_STORAGE_KEY) {
+          const err = new Error('Quota exceeded on archive');
+          err.name = 'QuotaExceededError';
+          throw err;
+        }
+        atomicMem.set(k, v);
+      },
+      removeItem: (k: string) => {
+        atomicMem.delete(k);
+      },
+    };
+
+    const incomingArch = createDefaultArchive();
+    incomingArch.touhouRecords.lunatic.hiScore = 9_999_999;
+    const liveArchive = parseArchiveJson(initialArchJson);
+    let worldAppliedDepth = 25;
+
+    const failedAtomic = applyAtomicTransferImport({
+      run: { version: 1, depth: 120, level: 40 } as unknown as import('@danmaku/engine').GameSaveState,
+      archive: incomingArch,
+      runSaveMgr: new RunSaveManager(),
+      targetArchive: liveArchive,
+      applyRunToWorld: (r) => {
+        worldAppliedDepth = r.depth;
+        return true;
+      },
+      storage: partialFailStorage,
+    });
+    expect(failedAtomic.ok).toBe(false);
+    expect(failedAtomic.reason).toBe('quota_exceeded');
+    expect(failedAtomic.rolledBack).toBe(true);
+    expect(failedAtomic.storageMayBeDirty).toBe(false);
+    // Storage AND in-memory state must be 100% rolled back to pre-import state!
+    expect(atomicMem.get(SAVE_STORAGE_KEY)).toBe(initialRunJson);
+    expect(atomicMem.has(SAVE_BACKUP_KEY)).toBe(false);
+    expect(atomicMem.get(ARCHIVE_STORAGE_KEY)).toBe(initialArchJson);
+    expect(liveArchive.touhouRecords.normal.hiScore).toBe(500_000);
+    expect(liveArchive.touhouRecords.lunatic.hiScore).toBe(0);
+    expect(worldAppliedDepth).toBe(25);
+
+    // If rollback ITSELF fails after run write succeeded and archive write failed, report rolledBack=false & storageMayBeDirty=true!
+    let runWriteCount = 0;
+    const rollbackFailStorage = {
+      getItem: (k: string) => atomicMem.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (k === ARCHIVE_STORAGE_KEY) {
+          const err = new Error('Quota exceeded on archive');
+          err.name = 'QuotaExceededError';
+          throw err;
+        }
+        if (k === SAVE_STORAGE_KEY) {
+          runWriteCount++;
+          if (runWriteCount >= 2) {
+            const err = new Error('Quota exceeded on rollback');
+            err.name = 'QuotaExceededError';
+            throw err;
+          }
+        }
+        atomicMem.set(k, v);
+      },
+      removeItem: () => {
+        throw new Error('removeItem blocked');
+      },
+    };
+    const dirtyRollbackRes = applyAtomicTransferImport({
+      run: { version: 1, depth: 120, level: 40 } as unknown as import('@danmaku/engine').GameSaveState,
+      archive: incomingArch,
+      runSaveMgr: new RunSaveManager(),
+      targetArchive: liveArchive,
+      applyRunToWorld: (r) => {
+        worldAppliedDepth = r.depth;
+        return true;
+      },
+      storage: rollbackFailStorage,
+    });
+    expect(dirtyRollbackRes.ok).toBe(false);
+    expect(dirtyRollbackRes.rolledBack).toBe(false);
+    expect(dirtyRollbackRes.storageMayBeDirty).toBe(true);
+    // In-memory state is STILL untouched!
+    expect(liveArchive.touhouRecords.lunatic.hiScore).toBe(0);
+    expect(worldAppliedDepth).toBe(25);
+
+    // Reset atomicMem and verify clean success path
+    atomicMem.set(SAVE_STORAGE_KEY, initialRunJson);
+    atomicMem.delete(SAVE_BACKUP_KEY);
+    atomicMem.set(ARCHIVE_STORAGE_KEY, initialArchJson);
+
+    // When storage succeeds, both slots and in-memory state commit atomically
+    failArchiveWrite = false;
+    const okAtomic = applyAtomicTransferImport({
+      run: { version: 1, depth: 120, level: 40 } as unknown as import('@danmaku/engine').GameSaveState,
+      archive: incomingArch,
+      runSaveMgr: new RunSaveManager(),
+      targetArchive: liveArchive,
+      applyRunToWorld: (r) => {
+        worldAppliedDepth = r.depth;
+        return true;
+      },
+      storage: partialFailStorage,
+    });
+    expect(okAtomic.ok).toBe(true);
+    expect(okAtomic.runBackupUpdated).toBe(true);
+    expect(okAtomic.archiveBackupUpdated).toBe(true);
+    expect(worldAppliedDepth).toBe(120);
+    expect(liveArchive.touhouRecords.lunatic.hiScore).toBe(9_999_999);
+    expect(JSON.parse(atomicMem.get(SAVE_STORAGE_KEY)!).data.depth).toBe(120);
+    expect(JSON.parse(atomicMem.get(ARCHIVE_STORAGE_KEY)!).touhouRecords.lunatic.hiScore).toBe(9_999_999);
   });
 });

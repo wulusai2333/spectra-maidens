@@ -350,6 +350,7 @@ export function exportSaveStateForWorld(host: ProgressionSaveHost): GameSaveStat
       totalEarned: host.evolution.totalEarned,
       buffs: host.evolution.getBuffSummary(),
     },
+    rngSeed: host.rng.seed,
     rngState: host.rng.snapshot(),
   };
 }
@@ -402,6 +403,7 @@ export function validateAndNormalizeSaveState(raw: unknown): GameSaveState | nul
   if (raw.evolution !== undefined && !isPlainObject(raw.evolution)) return null;
   if (raw.career !== undefined && !isPlainObject(raw.career)) return null;
   if (raw.weapons !== undefined && !Array.isArray(raw.weapons)) return null;
+  if (raw.rngSeed !== undefined && (typeof raw.rngSeed !== 'number' || !Number.isFinite(raw.rngSeed))) return null;
   if (raw.rngState !== undefined && !isPlainObject(raw.rngState)) return null;
 
   const weapons: { id: string; owned: boolean; enabled: boolean; level: number; branchMask: number }[] = [];
@@ -503,6 +505,7 @@ export function validateAndNormalizeSaveState(raw: unknown): GameSaveState | nul
     };
   }
 
+  const rngSeed = raw.rngSeed !== undefined ? ((raw.rngSeed as number) >>> 0) : undefined;
   let rngState: Record<string, readonly [number, number, number, number]> | undefined;
   if (isPlainObject(raw.rngState)) {
     const cleanedRng: Record<string, readonly [number, number, number, number]> = {};
@@ -580,6 +583,7 @@ export function validateAndNormalizeSaveState(raw: unknown): GameSaveState | nul
       totalEarned,
       buffs,
     },
+    ...(rngSeed !== undefined ? { rngSeed } : {}),
     ...(rngState ? { rngState } : {}),
   };
 }
@@ -590,8 +594,8 @@ export function importSaveStateForWorld(host: ProgressionSaveHost, save: GameSav
 
   if (clean.playerCharacterId) host.setPlayerCharacter(clean.playerCharacterId);
   host.reset('arcade');
-  if (clean.rngState) {
-    host.rng.restore(clean.rngState);
+  if (clean.rngState || clean.rngSeed !== undefined) {
+    host.rng.restore(clean.rngState ?? {}, clean.rngSeed);
   }
   host.depth = clean.depth;
   host.signatureLevel = clean.signatureLevel ?? Math.max(1, Math.floor(clean.depth / 2));

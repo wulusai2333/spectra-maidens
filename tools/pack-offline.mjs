@@ -12,6 +12,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
@@ -46,37 +47,102 @@ function copyDir(src, dst) {
 
 copyDir(DIST_DIR, WWW_DIR);
 
-// Verify packaged bundle integrity: every local script/link asset in index.html + core runtime manifests must exist and be non-empty.
+// Verify packaged bundle integrity: every local HTML/CSS reference + ALL nested manifest assets must exist and be non-empty.
 function verifyOfflineWww(wwwRoot) {
   const indexPath = path.join(wwwRoot, 'index.html');
   const html = fs.readFileSync(indexPath, 'utf8');
   const refErrors = [];
-  let checkedRefs = 0;
-  const tagRefRe = /<(?:script|link)\b[^>]*(?:src|href)=["']([^"']+)["'][^>]*>/gi;
-  let m;
-  while ((m = tagRefRe.exec(html)) !== null) {
-    const rawRef = m[1].trim();
-    if (/^(https?:|data:|mailto:|#|\/\/)/i.test(rawRef)) continue;
-    const cleanRef = rawRef.split(/[?#]/)[0].replace(/^\.\//, '').replace(/^\//, '');
-    if (!cleanRef) continue;
-    checkedRefs++;
+  let checkedHtmlRefs = 0;
+  let checkedNestedRefs = 0;
+
+  function checkWwwFile(relUrl, label) {
+    const cleanRef = String(relUrl || '')
+      .trim()
+      .split(/[?#]/)[0]
+      .replace(/^\.\//, '')
+      .replace(/^\//, '');
+    if (!cleanRef) {
+      refErrors.push(`Invalid empty asset reference in ${label}`);
+      return;
+    }
     const full = path.join(wwwRoot, cleanRef);
     if (!fs.existsSync(full) || !fs.statSync(full).isFile() || fs.statSync(full).size === 0) {
-      refErrors.push(`Missing or empty HTML entry asset: ${rawRef}`);
+      refErrors.push(`Missing or empty ${label}: ${relUrl}`);
     }
   }
-  if (checkedRefs === 0) {
-    refErrors.push('index.html contains no local script/link bundle references');
+
+  // 1. Check ALL local src/href attributes in index.html (<script>, <link>, <img>, etc.)
+  const attrRefRe = /\b(?:src|href)=["']([^"']+)["']/gi;
+  let m;
+  while ((m = attrRefRe.exec(html)) !== null) {
+    const rawRef = m[1].trim();
+    if (/^(https?:|data:|mailto:|#|\/\/)/i.test(rawRef)) continue;
+    checkedHtmlRefs++;
+    checkWwwFile(rawRef, 'HTML asset');
+  }
+  if (checkedHtmlRefs === 0) {
+    refErrors.push('index.html contains no local script/link/img bundle references');
   }
 
-  const requiredFiles = [
-    'assets/sprites/pixel-roster.json',
-    'assets/sprites/rig-manifest.json',
-  ];
-  for (const rel of requiredFiles) {
-    const full = path.join(wwwRoot, rel);
-    if (!fs.existsSync(full) || !fs.statSync(full).isFile() || fs.statSync(full).size === 0) {
-      refErrors.push(`Missing or empty required runtime manifest: ${rel}`);
+  // 2. Check local url(...) references inside built CSS files under www/assets/
+  const assetsDir = path.join(wwwRoot, 'assets');
+  if (fs.existsSync(assetsDir)) {
+    for (const entry of fs.readdirSync(assetsDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.css')) continue;
+      const cssText = fs.readFileSync(path.join(assetsDir, entry.name), 'utf8');
+      const cssUrlRe = /url\(\s*["']?([^"')]+)["']?\s*\)/gi;
+      let cm;
+      while ((cm = cssUrlRe.exec(cssText)) !== null) {
+        const rawUrl = cm[1].trim();
+        if (/^(https?:|data:|#|\/\/)/i.test(rawUrl)) continue;
+        const resolvedRel = rawUrl.startsWith('/')
+          ? rawUrl.slice(1)
+          : path.posix.normalize(path.posix.join('assets', rawUrl));
+        checkedNestedRefs++;
+        checkWwwFile(resolvedRel, `CSS(${entry.name}) url`);
+      }
+    }
+  }
+
+  // 3. Check required manifests AND every single nested sprite/portrait/sheet/fallbackTexture they reference
+  const rosterPath = path.join(wwwRoot, 'assets', 'sprites', 'pixel-roster.json');
+  const rigPath = path.join(wwwRoot, 'assets', 'sprites', 'rig-manifest.json');
+  if (!fs.existsSync(rosterPath) || fs.statSync(rosterPath).size === 0) {
+    refErrors.push('Missing or empty required runtime manifest: assets/sprites/pixel-roster.json');
+  } else {
+    const roster = JSON.parse(fs.readFileSync(rosterPath, 'utf8'));
+    const chars = Array.isArray(roster.characters) ? roster.characters : [];
+    if (chars.length !== 18) {
+      refErrors.push(`Expected 18 characters in packaged pixel-roster.json, got ${chars.length}`);
+    }
+    for (const ch of chars) {
+      checkedNestedRefs += 2;
+      checkWwwFile(ch.sprite, `roster[${ch.id}].sprite`);
+      checkWwwFile(ch.portrait, `roster[${ch.id}].portrait`);
+      for (const tier of ['q', 'chibi', 'adult']) {
+        checkedNestedRefs += 3;
+        checkWwwFile(ch.variants?.[tier], `roster[${ch.id}].variants.${tier}`);
+        checkWwwFile(ch.portraits?.[tier], `roster[${ch.id}].portraits.${tier}`);
+        checkWwwFile(ch.sheets?.[tier], `roster[${ch.id}].sheets.${tier}`);
+      }
+    }
+  }
+
+  if (!fs.existsSync(rigPath) || fs.statSync(rigPath).size === 0) {
+    refErrors.push('Missing or empty required runtime manifest: assets/sprites/rig-manifest.json');
+  } else {
+    const rig = JSON.parse(fs.readFileSync(rigPath, 'utf8'));
+    const entries = Object.entries(rig.rigs ?? {});
+    if (entries.length === 0) {
+      refErrors.push('Packaged rig-manifest.json defines 0 rigs');
+    }
+    for (const [slot, def] of entries) {
+      checkedNestedRefs++;
+      checkWwwFile(def?.fallbackTexture, `rig[${slot}].fallbackTexture`);
+      if (def?.renderMode !== 'fallback_only' && def?.atlasTexture) {
+        checkedNestedRefs++;
+        checkWwwFile(def.atlasTexture, `rig[${slot}].atlasTexture`);
+      }
     }
   }
 
@@ -85,6 +151,110 @@ function verifyOfflineWww(wwwRoot) {
     for (const err of refErrors) console.error('  -', err);
     process.exit(1);
   }
+  console.log(
+    `Offline www verified: ${checkedHtmlRefs} HTML refs + ${checkedNestedRefs} nested manifest/CSS assets, 0 errors.`,
+  );
+}
+
+function listAllFilesRelative(rootDir, prefix = '') {
+  const out = [];
+  for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const full = path.join(rootDir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...listAllFilesRelative(full, rel));
+    } else if (entry.isFile()) {
+      const buf = fs.readFileSync(full);
+      const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+      out.push({ rel, size: buf.length, sha256 });
+    }
+  }
+  return out;
+}
+
+function verifyOfflineZip(zipPath, bundleDir) {
+  if (!fs.existsSync(zipPath) || fs.statSync(zipPath).size === 0) {
+    console.error('Offline ZIP verification failed: archive missing or empty');
+    process.exit(1);
+  }
+  const expected = new Map(listAllFilesRelative(bundleDir).map((f) => [f.rel, f]));
+  const ps1Path = path.join(bundleDir, 'server.ps1');
+  let rawList = '';
+  if (process.platform === 'win32') {
+    rawList = execFileSync(
+      'powershell',
+      [
+        '-NoProfile',
+        '-Command',
+        [
+          '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+          `$tokens = $null; $parseErrs = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('${ps1Path}', [ref]$tokens, [ref]$parseErrs)`,
+          'if ($parseErrs.Count -gt 0) { throw ("server.ps1 syntax error: " + $parseErrs[0].Message) }',
+          'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+          '$sha = [System.Security.Cryptography.SHA256]::Create()',
+          `$z = [System.IO.Compression.ZipFile]::OpenRead('${zipPath}')`,
+          'try { foreach ($e in $z.Entries) { if (-not $e.FullName.EndsWith("/")) { $s = $e.Open(); try { $hash = ([BitConverter]::ToString($sha.ComputeHash($s)) -replace "-","").ToLowerInvariant() } finally { $s.Dispose() }; Write-Output (($e.FullName -replace "\\\\","/") + "|" + $e.Length + "|" + $hash) } } } finally { $z.Dispose(); $sha.Dispose() }',
+        ].join('; '),
+      ],
+      { encoding: 'utf8' },
+    );
+  } else {
+    rawList = execFileSync(
+      'python3',
+      [
+        '-c',
+        `import sys, zipfile, hashlib; z=zipfile.ZipFile(sys.argv[1]); print('\\n'.join(f"{i.filename}|{i.file_size}|{hashlib.sha256(z.read(i.filename)).hexdigest()}" for i in z.infolist() if not i.is_dir()))`,
+        zipPath,
+      ],
+      { encoding: 'utf8' },
+    );
+  }
+
+  const actual = new Map();
+  for (const line of rawList.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const parts = trimmed.split('|');
+    if (parts.length < 3) continue;
+    const sha256 = parts.pop();
+    const size = Number(parts.pop());
+    const rel = parts.join('|');
+    actual.set(rel, { size, sha256 });
+  }
+
+  const zipErrors = [];
+  for (const [rel, exp] of expected.entries()) {
+    const got = actual.get(rel);
+    if (!got) {
+      zipErrors.push(`Missing file in ZIP: ${rel}`);
+    } else if (got.size !== exp.size) {
+      zipErrors.push(`Size mismatch in ZIP for ${rel}: expected ${exp.size}, got ${got.size}`);
+    } else if (got.sha256 !== exp.sha256) {
+      zipErrors.push(`Decompressed SHA-256 mismatch in ZIP for ${rel}`);
+    }
+  }
+  const requiredEntries = [
+    '双击开玩.bat',
+    'server.ps1',
+    'macOS_Linux_启动.sh',
+    '游玩说明.txt',
+    'www/index.html',
+    'www/assets/sprites/pixel-roster.json',
+    'www/assets/sprites/rig-manifest.json',
+  ];
+  for (const req of requiredEntries) {
+    const got = actual.get(req);
+    if (!got || got.size <= 0) {
+      zipErrors.push(`Required ZIP entry missing or empty: ${req}`);
+    }
+  }
+
+  if (zipErrors.length > 0) {
+    console.error('Offline ZIP verification failed:');
+    for (const err of zipErrors) console.error('  -', err);
+    process.exit(1);
+  }
+  console.log(`Offline ZIP verified: ${actual.size}/${expected.size} entries decompressed & SHA-256 matched, 0 errors.`);
 }
 
 verifyOfflineWww(WWW_DIR);
@@ -242,6 +412,8 @@ if (process.platform === 'win32') {
 } else {
   execFileSync('zip', ['-rq', ZIP_PATH, '.'], { cwd: BUNDLE_DIR, stdio: 'inherit' });
 }
+
+verifyOfflineZip(ZIP_PATH, BUNDLE_DIR);
 
 const zipMB = (fs.statSync(ZIP_PATH).size / (1024 * 1024)).toFixed(2);
 console.log(`Offline bundle created:`);

@@ -673,8 +673,11 @@ export class SuperAutoPilot {
     }
 
     // 4B. Pre-pack Top-64 most urgent active & warming hostile lasers / telegraphs (aligned to next tick age + 1!)
+    // Prioritize beams inside the 65-candidate spatial influence radius (active OR imminent warming) strictly above
+    // distant beams outside candidate reach so 64 far-away active lasers can NEVER evict a nearby warming laser!
     const beams = world.beams;
     const bMax = beams.pool.maxRow;
+    const candInfluenceGap = fastStep * 7.2 + 65;
     let hbCount = 0;
     let laserNearby = false;
     for (let b = 0; b < bMax; b++) {
@@ -706,12 +709,34 @@ export class SuperAutoPilot {
       if (dSq < alertR * alertR) laserNearby = true;
 
       const distGap = Math.max(0, Math.sqrt(dSq) - hitR);
-      const prio =
-        activeNext === 1
-          ? 10000 - distGap * 4
-          : isLethal && ticksToActive < 999
-            ? 6000 - ticksToActive * 20 - distGap * 3
-            : 2000 - distGap * 2;
+      const overlapMargin = fastStep + 4;
+      let prio: number;
+      if (distGap <= candInfluenceGap) {
+        // Tier A: Inside the 65-candidate spatial reach.
+        // Any lethal beam overlapping the player (or within 1-tick step) — whether active OR warming —
+        // MUST outrank nearby non-overlapping active beams so 64 adjacent active beams can NEVER starve
+        // evacuation from a warming laser cutting through the player!
+        if (activeNext === 1 && distGap <= overlapMargin) {
+          prio = 300_000 - distGap * 500;
+        } else if (isLethal && ticksToActive <= 45 && distGap <= overlapMargin) {
+          prio = 260_000 - ticksToActive * 500 - distGap * 400;
+        } else if (isLethal && (activeNext === 1 || ticksToActive < 999)) {
+          // Unified spatio-temporal urgency for non-overlapping Tier A lethal beams
+          const effectiveDist = distGap + (activeNext === 1 ? 0 : ticksToActive * 2.5);
+          prio = 150_000 - effectiveDist * 250;
+        } else {
+          prio = 50_000 - distGap * 150;
+        }
+      } else {
+        // Tier B: Outside all 65 candidate positions' reach — strictly lower than any Tier A threat
+        if (activeNext === 1) {
+          prio = 5_000 - distGap * 2;
+        } else if (isLethal && ticksToActive < 999) {
+          prio = 3_000 - Math.min(120, ticksToActive) * 10 - distGap * 2;
+        } else {
+          prio = 1_000 - distGap;
+        }
+      }
 
       let slot = -1;
       if (hbCount < MAX_HOSTILE_BEAMS) {

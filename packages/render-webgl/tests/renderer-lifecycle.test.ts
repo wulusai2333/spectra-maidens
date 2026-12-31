@@ -185,13 +185,23 @@ describe('WebGLDanmakuRenderer Resource Cleanup & Context Recovery (P2-04)', () 
     vi.unstubAllGlobals();
   });
 
-  it('deletes Program and all Shaders with zero leaks when vertex/fragment compile or link fails', () => {
-    for (const cfg of [{ failVertexAt: 1 }, { failFragmentAt: 1 }, { failLinkAt: 1 }]) {
+  it('deletes Program and all Shaders with zero leaks when 1st, 2nd, 3rd, or 4th program fails during construction', () => {
+    const failureConfigs = [
+      { failVertexAt: 1 },
+      { failFragmentAt: 1 },
+      { failLinkAt: 1 },
+      { failVertexAt: 2 },
+      { failFragmentAt: 3 },
+      { failLinkAt: 4 },
+    ];
+    for (const cfg of failureConfigs) {
       const { gl, counters } = createFakeWebGL2(cfg);
       const canvas = createFakeCanvas(gl);
       expect(() => new WebGLDanmakuRenderer(canvas as unknown as HTMLCanvasElement)).toThrow();
-      expect(counters.deleteShader).toBe(counters.createShader);
-      expect(counters.deleteProgram).toBe(counters.createProgram);
+      expect(counters.deleteShader, JSON.stringify(cfg)).toBe(counters.createShader);
+      expect(counters.deleteProgram, JSON.stringify(cfg)).toBe(counters.createProgram);
+      expect(counters.deleteVao, JSON.stringify(cfg)).toBe(counters.createVao);
+      expect(counters.deleteBuffer, JSON.stringify(cfg)).toBe(counters.createBuffer);
     }
   });
 

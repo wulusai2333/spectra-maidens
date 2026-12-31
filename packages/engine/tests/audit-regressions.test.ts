@@ -361,9 +361,34 @@ describe('Audit Regression Suite (P1-01 .. P1-07 & P2-01)', () => {
     expect(restoredA.rng.digest()).toBe(restoredB.rng.digest());
     expect(restoredA.totalKills).toBe(restoredB.totalKills);
     expect(restoredA.enemies.pool.count).toBe(restoredB.enemies.pool.count);
+
+    // Early-run export before lazy streams (`blink`, `vfx`, `phase`, `deploy`) are initialized:
+    // importing into different-seed worlds MUST restore rngSeed so first-time lazy streams match identically!
+    const earlyOrig = new GameWorld(cat, { seed: 2026, mode: 'arcade' });
+    for (let t = 0; t < 5; t++) earlyOrig.step(IDLE);
+    const earlyExport = JSON.parse(JSON.stringify(earlyOrig.exportSaveState())) as GameSaveState;
+    expect(earlyExport.rngSeed).toBe(2026);
+    expect(earlyExport.rngState && 'blink' in earlyExport.rngState).toBe(false);
+
+    const earlyA = new GameWorld(cat, { seed: 1111, mode: 'sandbox' });
+    const earlyB = new GameWorld(cat, { seed: 2222, mode: 'sandbox' });
+    expect(earlyA.importSaveState(earlyExport)).toBe(true);
+    expect(earlyB.importSaveState(earlyExport)).toBe(true);
+    expect(earlyA.rng.seed).toBe(2026);
+    expect(earlyB.rng.seed).toBe(2026);
+    expect(earlyA.rng.digest()).toBe(earlyOrig.rng.digest());
+    expect(earlyB.rng.digest()).toBe(earlyOrig.rng.digest());
+
+    for (const lazyName of ['blink', 'vfx', 'phase', 'deploy']) {
+      const expectedVal = earlyOrig.rng.stream(lazyName).nextU32();
+      expect(earlyA.rng.stream(lazyName).nextU32(), `lazy stream ${lazyName} on A`).toBe(expectedVal);
+      expect(earlyB.rng.stream(lazyName).nextU32(), `lazy stream ${lazyName} on B`).toBe(expectedVal);
+    }
+    expect(earlyA.rng.digest()).toBe(earlyOrig.rng.digest());
+    expect(earlyB.rng.digest()).toBe(earlyOrig.rng.digest());
   });
 
-  it('[P2-01] SuperAutoPilot prioritizes lethal overlapping laser even behind 64 distant decoy beams', () => {
+  it('[P2-01] SuperAutoPilot prioritizes nearby lethal or imminent warming lasers over 64 distant decoy or distant active beams', () => {
     const cat = buildDefaultCatalog();
     const world = new GameWorld(cat, { seed: 9111, mode: 'touhou', touhouDifficulty: 'lunatic' });
     world.touhou.stagePhase = 'boss';
@@ -373,11 +398,10 @@ describe('Audit Regression Suite (P1-01 .. P1-07 & P2-01)', () => {
     world.playerY = 900;
     world.beams.pool.clear();
 
-    // Populate rows 0..63 with 64 distant harmless decoy telegraphs far on the left edge
+    // Case 1: 64 distant decoy telegraphs + 1 overlapping active lethal laser
     for (let i = 0; i < 64; i++) {
       world.spawnBeamRow(BEAM_TELEGRAPH, 40, 100 + i * 5, 40, 300 + i * 5, 6, 0, 0xff8888, 0xff0000, 0, 120, 10, i, 0, 0, 0);
     }
-    // Row 64: active lethal vertical laser cutting straight through player (x = 450)!
     world.spawnBeamRow(
       BEAM_COLUMN,
       450,
@@ -399,7 +423,132 @@ describe('Audit Regression Suite (P1-01 .. P1-07 & P2-01)', () => {
 
     const bot = new SuperAutoPilot();
     const dec = bot.computeInput(world);
-    // Must detect the 65th lethal laser and dodge horizontally out of the beam!
     expect(Math.abs(dec.input.moveX)).toBeGreaterThan(0.1);
+
+    // Case 2: 64 distant ACTIVE lethal lasers (x = 40, far outside candidate reach) +
+    // 1 nearby imminent WARMING lethal laser overlapping player (x = 450, ignites in 2 ticks)!
+    world.beams.pool.clear();
+    world.playerX = 450;
+    world.playerY = 900;
+    for (let i = 0; i < 64; i++) {
+      world.spawnBeamRow(
+        BEAM_COLUMN,
+        40,
+        100 + i * 4,
+        40,
+        300 + i * 4,
+        18,
+        0,
+        0xffffff,
+        0xff2e63,
+        0,
+        80,
+        10,
+        i,
+        0,
+        0,
+        BEAM_FLAG_HOSTILE_LETHAL,
+      );
+    }
+    // Row 64: warming lethal laser directly on player (warmup=3 -> nextAge=1 -> ticksToActive=2)
+    world.spawnBeamRow(
+      BEAM_COLUMN,
+      450,
+      100,
+      450,
+      1150,
+      22,
+      0,
+      0xffffff,
+      0xff2e63,
+      3,
+      60,
+      10,
+      1000,
+      0,
+      0,
+      BEAM_FLAG_HOSTILE_LETHAL,
+    );
+
+    bot.reset();
+    const livesBefore = world.touhou.lives;
+    const decWarm = bot.computeInput(world);
+    expect(Math.abs(decWarm.input.moveX)).toBeGreaterThan(0.1);
+    // Step through warmup & ignition using autopilot input — player must dodge safely without taking a hit!
+    for (let t = 0; t < 12; t++) {
+      const stepDec = bot.computeInput(world);
+      world.step(stepDec.input);
+    }
+    expect(world.touhou.lives).toBe(livesBefore);
+    expect(world.touhou.deathbombTicks).toBe(0);
+    expect(Math.abs(world.playerX - 450)).toBeGreaterThan(16);
+
+    // Case 3: 64 ADJACENT active lethal horizontal lasers (~40-42px from player, INSIDE Tier A!) +
+    // 1 overlapping vertical WARMING lethal laser through player (warmup=5 and warmup=20, bombs=0 and bombs=3).
+    // Adjacent non-overlapping active lasers MUST NOT starve the warming laser cutting through the player!
+    for (const warmup of [5, 20]) {
+      for (const bombs of [0, 3]) {
+        const w3 = new GameWorld(cat, { seed: 9112 + warmup * 10 + bombs, mode: 'touhou', touhouDifficulty: 'lunatic' });
+        w3.touhou.stagePhase = 'boss';
+        w3.touhou.bombs = bombs;
+        w3.invulnTicks = 0;
+        w3.playerX = 450;
+        w3.playerY = 900;
+        w3.beams.pool.clear();
+
+        // 64 nearby active horizontal lethal beams ~40-42px above and below player
+        for (let i = 0; i < 64; i++) {
+          const yOff = i % 2 === 0 ? -(40 + (i % 3)) : 40 + (i % 3);
+          w3.spawnBeamRow(
+            BEAM_COLUMN,
+            100,
+            900 + yOff,
+            800,
+            900 + yOff,
+            18,
+            0,
+            0xffffff,
+            0xff2e63,
+            0,
+            80,
+            10,
+            i,
+            0,
+            0,
+            BEAM_FLAG_HOSTILE_LETHAL,
+          );
+        }
+        // Row 64: vertical warming lethal beam cutting straight through player (x = 450)
+        w3.spawnBeamRow(
+          BEAM_COLUMN,
+          450,
+          100,
+          450,
+          1150,
+          22,
+          0,
+          0xffffff,
+          0xff2e63,
+          warmup,
+          60,
+          10,
+          2000,
+          0,
+          0,
+          BEAM_FLAG_HOSTILE_LETHAL,
+        );
+
+        const bot3 = new SuperAutoPilot();
+        const startLives = w3.touhou.lives;
+        const startBombs = w3.touhou.bombs;
+        for (let t = 0; t < warmup + 8; t++) {
+          const d3 = bot3.computeInput(w3);
+          w3.step(d3.input);
+        }
+        expect(w3.touhou.lives, `warmup=${warmup} bombs=${bombs} must survive without losing a life`).toBe(startLives);
+        expect(w3.touhou.deathbombTicks, `warmup=${warmup} bombs=${bombs}`).toBe(0);
+        expect(w3.touhou.bombs, `warmup=${warmup} bombs=${bombs} should dodge physically without panic-bombing`).toBe(startBombs);
+      }
+    }
   });
 });

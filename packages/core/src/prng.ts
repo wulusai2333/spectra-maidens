@@ -107,24 +107,31 @@ class XoshiroStream implements RandomStream {
 }
 
 export class RngBank {
-  readonly seed: number;
+  private readonly initialSeed: number;
+  private _seed: number;
   private readonly streams = new Map<string, XoshiroStream>();
 
   constructor(seed: number) {
-    this.seed = seed >>> 0;
+    this.initialSeed = seed >>> 0;
+    this._seed = this.initialSeed;
+  }
+
+  get seed(): number {
+    return this._seed;
   }
 
   stream(name: string): RandomStream {
     let s = this.streams.get(name);
     if (!s) {
-      s = new XoshiroStream(name, this.seed);
+      s = new XoshiroStream(name, this._seed);
       this.streams.set(name, s);
     }
     return s;
   }
 
-  /** Rewind all streams back to this bank's initial seed state. */
+  /** Rewind all streams and bank seed back to this bank's initial seed state. */
   reset(): void {
+    this._seed = this.initialSeed;
     this.streams.clear();
   }
 
@@ -138,8 +145,11 @@ export class RngBank {
     return out;
   }
 
-  /** Restore named streams from a previously captured snapshot. */
-  restore(state: Record<string, readonly [number, number, number, number]>): void {
+  /** Restore named streams (and optional bank seed for future lazily created streams) from a snapshot. */
+  restore(state: Record<string, readonly [number, number, number, number]>, seed?: number): void {
+    if (seed !== undefined && Number.isFinite(seed)) {
+      this._seed = seed >>> 0;
+    }
     this.streams.clear();
     const names = Object.keys(state).sort();
     for (const name of names) {
@@ -154,10 +164,12 @@ export class RngBank {
     }
   }
 
-  /** Compute a deterministic 32-bit FNV-1a digest of all stream states. */
+  /** Compute a deterministic 32-bit FNV-1a digest of the bank seed and all initialized stream states. */
   digest(): number {
     const names = Array.from(this.streams.keys()).sort();
     let h = 2166136261 >>> 0;
+    h ^= this._seed;
+    h = Math.imul(h, 16777619) >>> 0;
     for (const name of names) {
       const st = this.streams.get(name)!.getState();
       for (let i = 0; i < 4; i++) {

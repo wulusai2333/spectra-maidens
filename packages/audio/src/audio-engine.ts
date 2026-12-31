@@ -72,10 +72,19 @@ export class ArcadeAudioEngine {
   private tierLevel = 0; // 0: <50, 1: 50+ high arp, 2: 100+ shimmer harmony, 3: 150+ full drive
   private stateInitialized = false;
 
-  // Global SFX source-node cap (counts actual Oscillator/BufferSource nodes to prevent WebAudio node storms!)
-  private activeSfxVoices = 0;
-  private readonly maxSfxVoices = 16;
-  private readonly pendingVoiceTimers = new Set<number>();
+  // Global transient AudioNode budget (counts EVERY Oscillator, BufferSource, Gain, and BiquadFilter
+  // node created by both SFX and BGM, released strictly on the AudioContext.currentTime timeline so
+  // suspended tabs with frozen currentTime can never prematurely free active nodes and oversubscribe!).
+  private activeSfxNodes = 0;
+  private activeBgmNodes = 0;
+  private readonly maxSfxNodes = 32;
+  private readonly maxTotalNodes = 56;
+  private readonly activeReservations = new Set<{
+    readonly kind: 'sfx' | 'bgm';
+    readonly cost: number;
+    readonly releaseAtCtxTime: number;
+    timerId: number | null;
+  }>();
 
   // Per-SFX cooldown timestamps (ms)
   private readonly lastPlayed = new Map<string, number>();
@@ -89,7 +98,9 @@ export class ArcadeAudioEngine {
     if (this.hiddenByTab && this.ctx.state === 'running') {
       void this.ctx.suspend();
     } else if (!this.hiddenByTab && this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+      void this.ctx.resume().then(() => {
+        this.syncReservationsOnAudioTimeline();
+      });
     }
   };
 
@@ -146,7 +157,9 @@ export class ArcadeAudioEngine {
       }
     }
     if (this.ctx && this.ctx.state === 'suspended' && !this.hiddenByTab) {
-      void this.ctx.resume();
+      void this.ctx.resume().then(() => {
+        this.syncReservationsOnAudioTimeline();
+      });
     }
   }
 
@@ -192,20 +205,135 @@ export class ArcadeAudioEngine {
     }
   }
 
-  getActiveSfxVoices(): number {
-    return this.activeSfxVoices;
+  getActiveAudioNodes(): number {
+    this.reclaimExpiredNodes();
+    return this.activeSfxNodes + this.activeBgmNodes;
   }
 
-  private reserveVoice(durationMs: number, sourceNodeCount = 1): boolean {
-    const cost = Math.max(1, Math.floor(sourceNodeCount));
-    if (this.activeSfxVoices + cost > this.maxSfxVoices) return false;
-    this.activeSfxVoices += cost;
-    const id = window.setTimeout(() => {
-      this.pendingVoiceTimers.delete(id);
-      this.activeSfxVoices = Math.max(0, this.activeSfxVoices - cost);
-    }, Math.max(40, durationMs));
-    this.pendingVoiceTimers.add(id);
+  getActiveSfxNodes(): number {
+    this.reclaimExpiredNodes();
+    return this.activeSfxNodes;
+  }
+
+  getActiveBgmNodes(): number {
+    this.reclaimExpiredNodes();
+    return this.activeBgmNodes;
+  }
+
+  getMaxAudioNodes(): number {
+    return this.maxTotalNodes;
+  }
+
+  getMaxSfxNodes(): number {
+    return this.maxSfxNodes;
+  }
+
+  /** Alias for active SFX transient AudioNode count. */
+  getActiveSfxVoices(): number {
+    this.reclaimExpiredNodes();
+    return this.activeSfxNodes;
+  }
+
+  private releaseReservation(entry: {
+    readonly kind: 'sfx' | 'bgm';
+    readonly cost: number;
+    readonly releaseAtCtxTime: number;
+    timerId: number | null;
+  }): void {
+    if (!this.activeReservations.delete(entry)) return;
+    if (entry.timerId !== null && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+      window.clearTimeout(entry.timerId);
+    }
+    entry.timerId = null;
+    if (entry.kind === 'sfx') {
+      this.activeSfxNodes = Math.max(0, this.activeSfxNodes - entry.cost);
+    } else {
+      this.activeBgmNodes = Math.max(0, this.activeBgmNodes - entry.cost);
+    }
+  }
+
+  private scheduleReservationTimer(
+    entry: {
+      readonly kind: 'sfx' | 'bgm';
+      readonly cost: number;
+      readonly releaseAtCtxTime: number;
+      timerId: number | null;
+    },
+    delayMs: number,
+  ): void {
+    if (entry.timerId !== null || !this.activeReservations.has(entry)) return;
+    const waitMs = Math.max(20, Math.ceil(delayMs));
+    entry.timerId = window.setTimeout(() => {
+      entry.timerId = null;
+      if (!this.ctx || !this.activeReservations.has(entry)) return;
+      // Only release once AudioContext is actually running AND audio timeline has reached stop time!
+      if (this.ctx.state !== 'running') {
+        // Tab is suspended and ctx.currentTime is frozen: keep reservation held without busy-looping;
+        // syncReservationsOnAudioTimeline() will reschedule when resumed.
+        return;
+      }
+      const remainingSec = entry.releaseAtCtxTime - this.ctx.currentTime;
+      if (remainingSec <= 1e-4) {
+        this.releaseReservation(entry);
+      } else {
+        this.scheduleReservationTimer(entry, remainingSec * 1000);
+      }
+    }, waitMs);
+  }
+
+  private reclaimExpiredNodes(): void {
+    if (!this.ctx || this.ctx.state !== 'running' || this.activeReservations.size === 0) return;
+    const nowCtx = this.ctx.currentTime;
+    for (const entry of Array.from(this.activeReservations)) {
+      if (nowCtx >= entry.releaseAtCtxTime - 1e-4) {
+        this.releaseReservation(entry);
+      }
+    }
+  }
+
+  private syncReservationsOnAudioTimeline(): void {
+    if (!this.ctx || this.ctx.state !== 'running' || this.activeReservations.size === 0) return;
+    const nowCtx = this.ctx.currentTime;
+    for (const entry of Array.from(this.activeReservations)) {
+      const remainingSec = entry.releaseAtCtxTime - nowCtx;
+      if (remainingSec <= 1e-4) {
+        this.releaseReservation(entry);
+      } else if (entry.timerId === null) {
+        this.scheduleReservationTimer(entry, remainingSec * 1000);
+      }
+    }
+  }
+
+  private reserveNodes(kind: 'sfx' | 'bgm', durationMs: number, nodeCount: number): boolean {
+    if (!this.ctx || this.ctx.state !== 'running') return false;
+    this.reclaimExpiredNodes();
+    const cost = Math.max(1, Math.floor(nodeCount));
+    if (kind === 'sfx' && this.activeSfxNodes + cost > this.maxSfxNodes) return false;
+    if (this.activeSfxNodes + this.activeBgmNodes + cost > this.maxTotalNodes) return false;
+
+    const clampedMs = Math.max(40, durationMs);
+    if (kind === 'sfx') {
+      this.activeSfxNodes += cost;
+    } else {
+      this.activeBgmNodes += cost;
+    }
+    const entry = {
+      kind,
+      cost,
+      releaseAtCtxTime: this.ctx.currentTime + clampedMs / 1000,
+      timerId: null as number | null,
+    };
+    this.activeReservations.add(entry);
+    this.scheduleReservationTimer(entry, clampedMs);
     return true;
+  }
+
+  private reserveSfxNodes(durationMs: number, nodeCount: number): boolean {
+    return this.reserveNodes('sfx', durationMs, nodeCount);
+  }
+
+  private reserveBgmNodes(durationMs: number, nodeCount: number): boolean {
+    return this.reserveNodes('bgm', durationMs, nodeCount);
   }
 
   ingestCues(cues: readonly CueEvent[]): void {
@@ -234,7 +362,8 @@ export class ArcadeAudioEngine {
     switch (kind) {
       case 'sfx.refract_beam': {
         // REFRACTING PRISM CANNON: Subtle, silky crystalline optical chime — balanced so it NEVER overpowers Arc/BGM/Graze!
-        if (!this.canPlay(kind, nowMs, 155) || !this.reserveVoice(160)) return;
+        // 1 osc + 1 biquad + 1 gain = 3 nodes
+        if (!this.canPlay(kind, nowMs, 155) || !this.reserveSfxNodes(160, 3)) return;
         const osc1 = ctx.createOscillator();
         const lp = ctx.createBiquadFilter();
         const g = ctx.createGain();
@@ -257,8 +386,9 @@ export class ArcadeAudioEngine {
 
       case 'sfx.fractal_arc': {
         // HIGH-VOLTAGE ARC CANNON: Punchy balanced low-freq coil buzz + crisp electric arc snap
-        const nodeCost = this.noiseBuf ? 2 : 1;
-        if (!this.canPlay(kind, nowMs, 140) || !this.reserveVoice(180, nodeCost)) return;
+        // (1 osc + 1 biquad + 1 gain) + optional (1 bufSrc + 1 biquad + 1 gain) = 6 or 3 nodes
+        const nodeCost = this.noiseBuf ? 6 : 3;
+        if (!this.canPlay(kind, nowMs, 140) || !this.reserveSfxNodes(180, nodeCost)) return;
         const buzz = ctx.createOscillator();
         const buzzLp = ctx.createBiquadFilter();
         const buzzG = ctx.createGain();
@@ -296,7 +426,7 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.shot_pulse': {
-        if (!this.canPlay(kind, nowMs, 75) || !this.reserveVoice(60)) return;
+        if (!this.canPlay(kind, nowMs, 75) || !this.reserveSfxNodes(60, 2)) return;
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         osc.type = 'square';
@@ -313,7 +443,7 @@ export class ArcadeAudioEngine {
 
       case 'sfx.slash_sweep': {
         // Moon Boomerang: crisp silver crescent wind-slash sweep
-        if (!this.canPlay(kind, nowMs, 110) || !this.reserveVoice(120)) return;
+        if (!this.canPlay(kind, nowMs, 110) || !this.reserveSfxNodes(120, 2)) return;
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         osc.type = 'triangle';
@@ -329,8 +459,8 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.burst_chime': {
-        // Prism Firework: crisp twin-spark blooming bell pop
-        if (!this.canPlay(kind, nowMs, 120) || !this.reserveVoice(140, 2)) return;
+        // Prism Firework: crisp twin-spark blooming bell pop (2 * (osc + gain) = 4 nodes)
+        if (!this.canPlay(kind, nowMs, 120) || !this.reserveSfxNodes(140, 4)) return;
         const freqs = [1180 * pitch, 1760 * pitch];
         freqs.forEach((f, idx) => {
           const osc = ctx.createOscillator();
@@ -350,8 +480,8 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.resonance_ping': {
-        // Abyssal Tuning Fork: pure dual-harmonic metallic resonance ping!
-        if (!this.canPlay(kind, nowMs, 105) || !this.reserveVoice(180, 2)) return;
+        // Abyssal Tuning Fork: pure dual-harmonic metallic resonance ping! (2 * (osc + gain) = 4 nodes)
+        if (!this.canPlay(kind, nowMs, 105) || !this.reserveSfxNodes(180, 4)) return;
         const ratios = [880 * pitch, 1318.5 * pitch];
         ratios.forEach((f, idx) => {
           const osc = ctx.createOscillator();
@@ -370,7 +500,7 @@ export class ArcadeAudioEngine {
 
       case 'sfx.brush': {
         // PRECISION GRAZE TINK! Ultra-crisp high-pitch metallic click-spark
-        if (!this.canPlay(kind, nowMs, 40) || !this.reserveVoice(60)) return;
+        if (!this.canPlay(kind, nowMs, 40) || !this.reserveSfxNodes(60, 2)) return;
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         osc.type = 'sine';
@@ -386,7 +516,7 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.kill_pop': {
-        if (!this.canPlay(kind, nowMs, 55) || !this.reserveVoice(140)) return;
+        if (!this.canPlay(kind, nowMs, 55) || !this.reserveSfxNodes(140, 2)) return;
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         osc.type = 'triangle';
@@ -402,7 +532,7 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.shield_nova': {
-        if (!this.canPlay(kind, nowMs, 140) || !this.reserveVoice(280)) return;
+        if (!this.canPlay(kind, nowMs, 140) || !this.reserveSfxNodes(280, 2)) return;
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         osc.type = 'sawtooth';
@@ -418,7 +548,8 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.upgrade_chime': {
-        if (!this.canPlay(kind, nowMs, 110) || !this.reserveVoice(300, 4)) return;
+        // 4 * (osc + gain) = 8 nodes
+        if (!this.canPlay(kind, nowMs, 110) || !this.reserveSfxNodes(300, 8)) return;
         const notes = [523.25, 659.25, 783.99, 1046.5];
         notes.forEach((freq, idx) => {
           const osc = ctx.createOscillator();
@@ -437,7 +568,8 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.major_warning': {
-        if (!this.canPlay(kind, nowMs, 600) || !this.reserveVoice(650, 3)) return;
+        // 3 * (osc + gain) = 6 nodes
+        if (!this.canPlay(kind, nowMs, 600) || !this.reserveSfxNodes(650, 6)) return;
         for (let b = 0; b < 3; b++) {
           const st = t + b * 0.22;
           const osc = ctx.createOscillator();
@@ -456,7 +588,8 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.overdrive_burst': {
-        if (!this.canPlay(kind, nowMs, 500) || !this.reserveVoice(580, 5)) return;
+        // 5 * (osc + gain) = 10 nodes
+        if (!this.canPlay(kind, nowMs, 500) || !this.reserveSfxNodes(580, 10)) return;
         const chord = [440, 554.37, 659.25, 880, 1108.73];
         chord.forEach((f, idx) => {
           const osc = ctx.createOscillator();
@@ -476,7 +609,7 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.pickup_collect': {
-        if (!this.canPlay(kind, nowMs, 38) || !this.reserveVoice(95)) return;
+        if (!this.canPlay(kind, nowMs, 38) || !this.reserveSfxNodes(95, 2)) return;
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         osc.type = 'sine';
@@ -494,7 +627,7 @@ export class ArcadeAudioEngine {
 
       case 'sfx.miss_burst': {
         // Classic Touhou-inspired "Pichuun" descending sine + crisp noise burst
-        if (!this.canPlay(kind, nowMs, 180) || !this.reserveVoice(480)) return;
+        if (!this.canPlay(kind, nowMs, 180) || !this.reserveSfxNodes(480, 2)) return;
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         osc.type = 'sawtooth';
@@ -510,8 +643,8 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.extend_fanfare': {
-        // Bright 1UP / Extend arpeggio!
-        if (!this.canPlay(kind, nowMs, 260) || !this.reserveVoice(600, 5)) return;
+        // Bright 1UP / Extend arpeggio! (5 * (osc + gain) = 10 nodes)
+        if (!this.canPlay(kind, nowMs, 260) || !this.reserveSfxNodes(600, 10)) return;
         [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((freq, idx) => {
           const osc = ctx.createOscillator();
           const g = ctx.createGain();
@@ -529,7 +662,7 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.countdown_tick': {
-        if (!this.canPlay(kind, nowMs, 220) || !this.reserveVoice(90)) return;
+        if (!this.canPlay(kind, nowMs, 220) || !this.reserveSfxNodes(90, 2)) return;
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         osc.type = 'square';
@@ -544,7 +677,8 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.ceasefire_alert': {
-        if (!this.canPlay(kind, nowMs, 260) || !this.reserveVoice(320, 2)) return;
+        // 2 * (osc + gain) = 4 nodes
+        if (!this.canPlay(kind, nowMs, 260) || !this.reserveSfxNodes(320, 4)) return;
         [440, 311.13].forEach((freq, idx) => {
           const osc = ctx.createOscillator();
           const g = ctx.createGain();
@@ -563,7 +697,8 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.spell_bonus': {
-        if (!this.canPlay(kind, nowMs, 240) || !this.reserveVoice(520, 4)) return;
+        // 4 * (osc + gain) = 8 nodes
+        if (!this.canPlay(kind, nowMs, 240) || !this.reserveSfxNodes(520, 8)) return;
         [659.25, 880, 1174.66, 1567.98].forEach((freq, idx) => {
           const osc = ctx.createOscillator();
           const g = ctx.createGain();
@@ -596,12 +731,9 @@ export class ArcadeAudioEngine {
       window.clearInterval(this.seqTimer);
       this.seqTimer = null;
     }
-    if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
-      for (const id of this.pendingVoiceTimers) {
-        window.clearTimeout(id);
-      }
-    }
-    this.pendingVoiceTimers.clear();
+    // IMPORTANT: Never cancel pendingNodeTimers here! Already-scheduled SFX/BGM WebAudio nodes
+    // continue playing until their stop time and MUST execute their release callbacks so active
+    // node counters never leak across Boss/Extra state transitions.
     if (!this.ctx) return;
     const bpm = this.extraMode
       ? (this.bossMode ? 178 : 168)
@@ -623,9 +755,9 @@ export class ArcadeAudioEngine {
       : (this.bossMode ? BGM_BOSS_LEAD : BGM_NORMAL_LEAD);
     const bass = this.extraMode ? BGM_EXTRA_BASS : (this.bossMode ? BGM_BOSS_BASS : BGM_NORMAL_BASS);
 
-    // Lead voice (classic arcade square wave)
+    // Lead voice (classic arcade square wave: 1 osc + 1 gain = 2 nodes)
     const lNote = lead[step]!;
-    if (lNote > 0) {
+    if (lNote > 0 && this.reserveBgmNodes(160, 2)) {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
       osc.type = 'square';
@@ -638,9 +770,9 @@ export class ArcadeAudioEngine {
       osc.stop(t + 0.15);
     }
 
-    // Driving octave bass (warm triangle)
+    // Driving octave bass (warm triangle: 1 osc + 1 gain = 2 nodes)
     const bNote = bass[step]!;
-    if (bNote > 0) {
+    if (bNote > 0 && this.reserveBgmNodes(130, 2)) {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
       osc.type = 'triangle';
@@ -654,10 +786,10 @@ export class ArcadeAudioEngine {
     }
 
     // Milestone-Tier Dynamic BGM Evolution!
-    // Depth 50+ (tier >= 1) or Boss / Extra: activates bright 16th-note high arpeggio shimmer!
+    // Depth 50+ (tier >= 1) or Boss / Extra: activates bright 16th-note high arpeggio shimmer! (2 nodes)
     if (!this.paused && (this.tierLevel >= 1 || this.bossMode || this.extraMode)) {
       const arpNote = (this.extraMode ? BGM_EXTRA_ARP : (this.bossMode ? BGM_BOSS_ARP : BGM_NORMAL_ARP))[step]!;
-      if (arpNote > 0 && (this.tierLevel >= 2 || this.extraMode || step % 2 === 0)) {
+      if (arpNote > 0 && (this.tierLevel >= 2 || this.extraMode || step % 2 === 0) && this.reserveBgmNodes(110, 2)) {
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         osc.type = 'triangle';
@@ -671,8 +803,8 @@ export class ArcadeAudioEngine {
       }
     }
 
-    // Depth 100+ (tier >= 2): warm fifth-harmony counter-voice on lead accents!
-    if (!this.paused && this.tierLevel >= 2 && lNote > 0 && step % 4 === 0) {
+    // Depth 100+ (tier >= 2): warm fifth-harmony counter-voice on lead accents! (1 osc + 1 gain + 1 biquad = 3 nodes)
+    if (!this.paused && this.tierLevel >= 2 && lNote > 0 && step % 4 === 0 && this.reserveBgmNodes(180, 3)) {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
       osc.type = 'sawtooth';
@@ -689,8 +821,8 @@ export class ArcadeAudioEngine {
       osc.stop(t + 0.17);
     }
 
-    // Depth 150+ (tier >= 3): full-drive octave bell lead sparkle on strong beats!
-    if (!this.paused && this.tierLevel >= 3 && lNote > 0 && step % 2 === 0) {
+    // Depth 150+ (tier >= 3): full-drive octave bell lead sparkle on strong beats! (2 nodes)
+    if (!this.paused && this.tierLevel >= 3 && lNote > 0 && step % 2 === 0 && this.reserveBgmNodes(140, 2)) {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
       osc.type = 'sine';
@@ -707,18 +839,20 @@ export class ArcadeAudioEngine {
     if (!this.paused && this.noiseBuf && (step % 2 === 0 || this.tierLevel >= 3)) {
       const isKick = step % 4 === 0;
       if (isKick) {
-        const k = ctx.createOscillator();
-        const kg = ctx.createGain();
-        k.type = 'sine';
-        k.frequency.setValueAtTime(135, t);
-        k.frequency.exponentialRampToValueAtTime(42, t + 0.08);
-        kg.gain.setValueAtTime(0.22, t);
-        kg.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
-        k.connect(kg);
-        kg.connect(dest);
-        k.start(t);
-        k.stop(t + 0.095);
-      } else {
+        if (this.reserveBgmNodes(105, 2)) {
+          const k = ctx.createOscillator();
+          const kg = ctx.createGain();
+          k.type = 'sine';
+          k.frequency.setValueAtTime(135, t);
+          k.frequency.exponentialRampToValueAtTime(42, t + 0.08);
+          kg.gain.setValueAtTime(0.22, t);
+          kg.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+          k.connect(kg);
+          kg.connect(dest);
+          k.start(t);
+          k.stop(t + 0.095);
+        }
+      } else if (this.reserveBgmNodes(50, 3)) {
         const src = ctx.createBufferSource();
         src.buffer = this.noiseBuf;
         const hp = ctx.createBiquadFilter();
@@ -742,11 +876,14 @@ export class ArcadeAudioEngine {
       this.seqTimer = null;
     }
     if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
-      for (const id of this.pendingVoiceTimers) {
-        window.clearTimeout(id);
+      for (const entry of this.activeReservations) {
+        if (entry.timerId !== null) {
+          window.clearTimeout(entry.timerId);
+          entry.timerId = null;
+        }
       }
     }
-    this.pendingVoiceTimers.clear();
+    this.activeReservations.clear();
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.onVisibilityChange);
     }
@@ -759,7 +896,8 @@ export class ArcadeAudioEngine {
     this.bgmGain = null;
     this.bgmFilter = null;
     this.noiseBuf = null;
-    this.activeSfxVoices = 0;
+    this.activeSfxNodes = 0;
+    this.activeBgmNodes = 0;
     this.lastPlayed.clear();
     this.stateInitialized = false;
   }

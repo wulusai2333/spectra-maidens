@@ -17,6 +17,7 @@ import type { ArcadeAudioEngine } from '@danmaku/audio';
 import type { InputController } from './input';
 import type { FloatingTextOverlay } from './floating-text';
 import {
+  applyAtomicTransferImport,
   exportTransferCode,
   hasClearedMainTouhouRecord,
   importTransferCode,
@@ -104,6 +105,7 @@ export function createModeArchiveBridge(deps: ModeArchiveBridgeDeps): ModeArchiv
   const startOverlay = document.getElementById('start-overlay')!;
   const btnStartContinue = document.getElementById('start-continue')!;
   const lblSaveStatus = document.getElementById('lbl-save-status')!;
+  const storageAlertToast = document.getElementById('storage-alert-toast');
   const utilityModal = document.getElementById('utility-modal')!;
   const evolutionModal = document.getElementById('evolution-modal')!;
   const touhouResultModal = document.getElementById('touhou-result-modal')!;
@@ -143,6 +145,9 @@ export function createModeArchiveBridge(deps: ModeArchiveBridgeDeps): ModeArchiv
   let lastSavedKills = 0;
   let arcadeSessionActive = false;
   let archiveDirty = false;
+  let runDirty = false;
+  let lastDirtyRetryMs = 0;
+  let storageToastHideTimer: number | null = null;
   let lastTouhouPhase = '';
   let lastTouhouClearRecordKey = '';
   let idleSaveHandle: number | null = null;
@@ -171,14 +176,46 @@ export function createModeArchiveBridge(deps: ModeArchiveBridgeDeps): ModeArchiv
     return '⚠ 本地存档写入失败，进度仅保留在内存中';
   }
 
+  function showStorageFailureAlert(msg: string): void {
+    lblSaveStatus.textContent = msg;
+    if (!storageAlertToast) return;
+    storageAlertToast.textContent = `${msg}（点击关闭）`;
+    storageAlertToast.classList.remove('hidden');
+    if (storageToastHideTimer !== null) {
+      window.clearTimeout(storageToastHideTimer);
+    }
+    storageToastHideTimer = window.setTimeout(() => {
+      storageToastHideTimer = null;
+      storageAlertToast.classList.add('hidden');
+    }, 8000);
+  }
+
+  function clearStorageFailureAlertIfClean(): void {
+    if (archiveDirty || runDirty || !storageAlertToast) return;
+    if (storageToastHideTimer !== null) {
+      window.clearTimeout(storageToastHideTimer);
+      storageToastHideTimer = null;
+    }
+    storageAlertToast.classList.add('hidden');
+  }
+
+  storageAlertToast?.addEventListener('click', () => {
+    if (storageToastHideTimer !== null) {
+      window.clearTimeout(storageToastHideTimer);
+      storageToastHideTimer = null;
+    }
+    storageAlertToast.classList.add('hidden');
+  });
+
   function flushArchiveIfDirty(): boolean {
     if (!archiveDirty) return true;
     const res = saveArchiveWithResult(archive);
     if (res.ok) {
       archiveDirty = false;
+      clearStorageFailureAlertIfClean();
       return true;
     }
-    lblSaveStatus.textContent = formatStorageFailureText(res.reason);
+    showStorageFailureAlert(formatStorageFailureText(res.reason));
     return false;
   }
 
@@ -218,13 +255,16 @@ export function createModeArchiveBridge(deps: ModeArchiveBridgeDeps): ModeArchiv
     if (world.mode !== 'arcade' || !arcadeSessionActive) return;
     const res = runSaveMgr.saveRun(world.exportSaveState(), { updateBackup });
     if (res.ok) {
+      runDirty = false;
       lastAutoSaveMs = performance.now();
       lastSavedDepth = world.depth;
       lastSavedKills = world.totalKills;
       lblSaveStatus.textContent = `已存档 (${reason} · 第${world.depth}层)`;
+      clearStorageFailureAlertIfClean();
       refreshContinueButton();
     } else {
-      lblSaveStatus.textContent = formatStorageFailureText(res.reason);
+      runDirty = true;
+      showStorageFailureAlert(formatStorageFailureText(res.reason));
     }
   }
 
@@ -233,8 +273,8 @@ export function createModeArchiveBridge(deps: ModeArchiveBridgeDeps): ModeArchiv
     const flush = () => {
       idleSaveHandle = null;
       if (world.mode !== 'arcade' || !arcadeSessionActive || world.paused) return;
-      if (world.depth === lastSavedDepth && world.totalKills === lastSavedKills) return;
-      persistArcadeIfNeeded('定时', false);
+      if (!runDirty && world.depth === lastSavedDepth && world.totalKills === lastSavedKills) return;
+      persistArcadeIfNeeded(runDirty ? '重试' : '定时', false);
     };
     const ric = (
       window as unknown as {
@@ -720,6 +760,13 @@ export function createModeArchiveBridge(deps: ModeArchiveBridgeDeps): ModeArchiv
   }
 
   function onHudTick(now: number, hudTel: HudTelemetry): void {
+    if ((archiveDirty || (runDirty && world.mode === 'arcade' && arcadeSessionActive)) && now - lastDirtyRetryMs >= 30_000) {
+      lastDirtyRetryMs = now;
+      if (archiveDirty) flushArchiveIfDirty();
+      if (runDirty && world.mode === 'arcade' && arcadeSessionActive) {
+        persistArcadeIfNeeded('重试', false);
+      }
+    }
     if (world.mode === 'arcade' && arcadeSessionActive && !world.paused) {
       if (deps.isAutoPilotEnabled() && startOverlay.classList.contains('hidden')) {
         incrementalRunUsedAi = true;
@@ -729,7 +776,7 @@ export function createModeArchiveBridge(deps: ModeArchiveBridgeDeps): ModeArchiv
         persistArcadeIfNeeded('里程碑', true);
       } else if (
         now - lastAutoSaveMs >= INCREMENTAL_AUTO_SAVE_MS &&
-        (world.depth !== lastSavedDepth || world.totalKills !== lastSavedKills)
+        (runDirty || world.depth !== lastSavedDepth || world.totalKills !== lastSavedKills)
       ) {
         scheduleIdleIncrementalSave();
       }
@@ -857,55 +904,53 @@ export function createModeArchiveBridge(deps: ModeArchiveBridgeDeps): ModeArchiv
       window.alert(msg);
       return;
     }
-    if (res.run && arcadeSessionActive && world.mode === 'arcade') {
-      if (!world.importSaveState(res.run)) {
-        window.alert('存档进度数据校验失败，已取消导入，当前状态与本地存档未受影响。');
-        return;
+
+    const atomicRes = applyAtomicTransferImport({
+      run: res.run,
+      archive: res.archive,
+      runSaveMgr,
+      targetArchive: archive,
+      applyRunToWorld:
+        res.run && arcadeSessionActive && world.mode === 'arcade'
+          ? (cleanRun) => {
+              if (!world.importSaveState(cleanRun)) return false;
+              if (cleanRun.playerCharacterId && cleanRun.playerCharacterId !== prefs.playerCharId) {
+                deps.applyPlayerSelection(cleanRun.playerCharacterId, prefs.playerTier, true);
+              }
+              lastSavedDepth = world.depth;
+              lastSavedKills = world.totalKills;
+              markIncrementalRestart();
+              return true;
+            }
+          : undefined,
+    });
+
+    if (!atomicRes.ok) {
+      const failText =
+        atomicRes.reason === 'invalid_payload'
+          ? '存档数据校验失败，已取消导入。'
+          : formatStorageFailureText(atomicRes.reason);
+      showStorageFailureAlert(failText);
+      if (atomicRes.storageMayBeDirty) {
+        window.alert(
+          `存档导入失败且本地主槽回滚失败（${failText}）：当前内存游戏状态未变，但本地主槽可能已被部分写入，刷新页面前请先点击「恢复备份」或重新导出存档码。`,
+        );
+      } else {
+        window.alert(`存档导入已取消并回滚（${failText}），当前游戏状态与本地存档均未受影响。`);
       }
-      if (res.run.playerCharacterId && res.run.playerCharacterId !== prefs.playerCharId) {
-        deps.applyPlayerSelection(res.run.playerCharacterId, prefs.playerTier, true);
-      }
-      lastSavedDepth = world.depth;
-      lastSavedKills = world.totalKills;
-      markIncrementalRestart();
+      return;
     }
 
-    let runSaved = true;
-    let runBackupUpdated = false;
-    let runFailReason: 'tab_conflict' | 'storage_unavailable' | 'quota_exceeded' | 'storage_error' | undefined;
-    if (res.run) {
-      const saveRes = runSaveMgr.saveRun(res.run, { updateBackup: true, forceOverwrite: true });
-      runSaved = saveRes.ok;
-      runBackupUpdated = !!saveRes.backupUpdated;
-      runFailReason = saveRes.reason;
-    }
-
-    let archiveSaved = true;
-    let archiveBackupUpdated = false;
-    let archiveFailReason: 'storage_unavailable' | 'quota_exceeded' | 'storage_error' | undefined;
-    if (res.archive) {
-      Object.assign(archive, res.archive);
-      const archRes = saveArchiveWithResult(archive, undefined, { skipMerge: true });
-      archiveSaved = archRes.ok;
-      archiveBackupUpdated = !!archRes.backupUpdated;
-      archiveFailReason = archRes.reason;
-      archiveDirty = !archRes.ok;
-    }
-
+    runDirty = false;
+    archiveDirty = false;
+    clearStorageFailureAlertIfClean();
     refreshContinueButton();
     syncDevReleaseUi();
     const tel = world.getHudTelemetry();
     deps.syncDynamicPanels(tel);
     deps.updateHud(tel);
 
-    if (!runSaved || !archiveSaved) {
-      const failText = formatStorageFailureText(runFailReason ?? archiveFailReason);
-      lblSaveStatus.textContent = failText;
-      window.alert(`本地持久化写入失败（${failText}），导入数据仅临时保留在内存中，刷新后可能丢失。`);
-      return;
-    }
-
-    const anyBackup = runBackupUpdated || archiveBackupUpdated;
+    const anyBackup = atomicRes.runBackupUpdated || atomicRes.archiveBackupUpdated;
     lblSaveStatus.textContent = anyBackup ? '存档码导入成功（旧档已备份）' : '存档码导入成功';
     window.alert(
       anyBackup
