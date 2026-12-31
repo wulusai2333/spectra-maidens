@@ -288,4 +288,100 @@ describe('Touhou Archive Manual vs AI Record Separation', () => {
     expect(fullRes.archive?.touhouRecords.normal.hiScore).toBe(888_888);
     expect(importTransferCode('BAD.CODE').error).toBe('invalid_format');
   });
+
+  it('[P1-05/P1-08/P1-09] rejects corrupt run payloads, protects valid backups against {}/[] primary & quota errors, and reports storage failures', async () => {
+    const {
+      ARCHIVE_STORAGE_KEY,
+      ARCHIVE_BACKUP_KEY,
+      SAVE_STORAGE_KEY,
+      SAVE_BACKUP_KEY,
+      loadArchive,
+      saveArchive,
+      saveArchiveWithResult,
+      migrateRunSave,
+      RunSaveManager,
+      exportTransferCode,
+      importTransferCode,
+    } = await import('../src/archive');
+
+    // 1. P1-05: migrateRunSave & importTransferCode reject weapons:[null] and non-array weapons; loadRun falls back to backup
+    expect(migrateRunSave({ version: 1, depth: 10, weapons: [null] })).toBeNull();
+    expect(migrateRunSave({ version: 1, depth: 10, weapons: 'bad' })).toBeNull();
+    const corruptTransfer = exportTransferCode(
+      { version: 1, depth: 10, weapons: [null] } as unknown as import('@danmaku/engine').GameSaveState,
+      createDefaultArchive(),
+    );
+    const corruptImport = importTransferCode(corruptTransfer);
+    expect(corruptImport.ok).toBe(false);
+    expect(corruptImport.error).toBe('invalid_payload');
+
+    const mem = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => { mem.set(k, v); },
+      removeItem: (k: string) => { mem.delete(k); },
+    };
+    mem.set(SAVE_STORAGE_KEY, JSON.stringify({ version: 1, depth: 99, weapons: [null] }));
+    mem.set(SAVE_BACKUP_KEY, JSON.stringify({ version: 1, depth: 44, level: 12 }));
+    const mgr = new RunSaveManager();
+    expect(mgr.loadRun(fakeStorage)?.depth).toBe(44);
+
+    // 2. P1-09: Empty {} or [] primary archive must fall back to backup AND never clobber valid backup on save
+    const realBackup = createDefaultArchive();
+    realBackup.touhouRecords.lunatic.hiScore = 7_777_777;
+    realBackup.touhouRecords.lunatic.cleared = true;
+    realBackup.spellsCaptured.push('spell.s6_final');
+    const realBackupJson = JSON.stringify(realBackup);
+
+    for (const emptyPrimary of ['{}', '[]']) {
+      mem.set(ARCHIVE_BACKUP_KEY, realBackupJson);
+      mem.set(ARCHIVE_STORAGE_KEY, emptyPrimary);
+
+      const loaded = loadArchive(fakeStorage);
+      expect(loaded.touhouRecords.lunatic.hiScore).toBe(7_777_777);
+      expect(loaded.spellsCaptured).toContain('spell.s6_final');
+
+      // Saving a new archive while primary is '{}' / '[]' must NOT overwrite ARCHIVE_BACKUP_KEY with '{}' / '[]'
+      const nextStore = createDefaultArchive();
+      nextStore.touhouRecords.easy.hiScore = 123_456;
+      const saveRes = saveArchiveWithResult(nextStore, fakeStorage);
+      expect(saveRes.ok).toBe(true);
+      expect(saveRes.backupUpdated).toBe(false);
+      expect(mem.get(ARCHIVE_BACKUP_KEY)).toBe(realBackupJson);
+    }
+
+    // 3. P1-08: Null storage & QuotaExceededError must fail explicitly without touching valid backups
+    expect(mgr.saveRun({ version: 1, depth: 50 } as unknown as import('@danmaku/engine').GameSaveState, { storage: null })).toEqual({
+      ok: false,
+      reason: 'storage_unavailable',
+      backupUpdated: false,
+    });
+    expect(saveArchiveWithResult(createDefaultArchive(), null)).toEqual({
+      ok: false,
+      reason: 'storage_unavailable',
+      backupUpdated: false,
+    });
+
+    const quotaStorage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: () => {
+        const err = new Error('Quota exceeded');
+        err.name = 'QuotaExceededError';
+        throw err;
+      },
+      removeItem: () => {},
+    };
+    mem.set(ARCHIVE_BACKUP_KEY, realBackupJson);
+    mem.set(ARCHIVE_STORAGE_KEY, realBackupJson);
+    const quotaArchRes = saveArchiveWithResult(createDefaultArchive(), quotaStorage);
+    expect(quotaArchRes).toEqual({ ok: false, reason: 'quota_exceeded', backupUpdated: false });
+    expect(saveArchive(createDefaultArchive(), quotaStorage)).toBe(false);
+    expect(mem.get(ARCHIVE_BACKUP_KEY)).toBe(realBackupJson);
+
+    const quotaRunRes = mgr.saveRun(
+      { version: 1, depth: 80 } as unknown as import('@danmaku/engine').GameSaveState,
+      { updateBackup: true, forceOverwrite: true, storage: quotaStorage },
+    );
+    expect(quotaRunRes).toEqual({ ok: false, reason: 'quota_exceeded', backupUpdated: false });
+  });
 });

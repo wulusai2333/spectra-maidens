@@ -123,6 +123,37 @@ export class RngBank {
     return s;
   }
 
+  /** Rewind all streams back to this bank's initial seed state. */
+  reset(): void {
+    this.streams.clear();
+  }
+
+  /** Capture deterministic 128-bit state for all initialized named streams. */
+  snapshot(): Record<string, readonly [number, number, number, number]> {
+    const out: Record<string, readonly [number, number, number, number]> = {};
+    const names = Array.from(this.streams.keys()).sort();
+    for (const name of names) {
+      out[name] = this.streams.get(name)!.getState();
+    }
+    return out;
+  }
+
+  /** Restore named streams from a previously captured snapshot. */
+  restore(state: Record<string, readonly [number, number, number, number]>): void {
+    this.streams.clear();
+    const names = Object.keys(state).sort();
+    for (const name of names) {
+      const tuple = state[name];
+      if (!Array.isArray(tuple) || tuple.length !== 4) continue;
+      const s0 = tuple[0]! >>> 0;
+      const s1 = tuple[1]! >>> 0;
+      const s2 = tuple[2]! >>> 0;
+      const s3 = tuple[3]! >>> 0;
+      if ((s0 | s1 | s2 | s3) === 0) continue;
+      this.stream(name).setState([s0, s1, s2, s3]);
+    }
+  }
+
   /** Compute a deterministic 32-bit FNV-1a digest of all stream states. */
   digest(): number {
     const names = Array.from(this.streams.keys()).sort();

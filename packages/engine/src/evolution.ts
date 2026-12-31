@@ -5,6 +5,7 @@ import type { BuffStrategy, EvolutionBuffSummary, EvolutionChoiceCard } from './
 export interface EvolutionWeaponSnapshot {
   readonly id: string;
   readonly owned: boolean;
+  readonly enabled?: boolean;
   readonly level: number;
   /** Bitmask of already unlocked branches — unlocked branches are NEVER offered again! */
   readonly branchMask: number;
@@ -132,10 +133,10 @@ export class EvolutionManager {
     return { ...this.buffs };
   }
 
-  /** Returns true only when at least one currently owned weapon still has an un-unlocked promotion branch. */
+  /** Returns true only when at least one currently equipped weapon still has an un-unlocked promotion branch. */
   hasUnlockableBranch(catalog: CompiledCatalog, weapons: readonly EvolutionWeaponSnapshot[]): boolean {
     for (const ws of weapons) {
-      if (!ws.owned) continue;
+      if (!ws.owned || ws.enabled === false) continue;
       const def = catalog.weapons[catalog.weaponById.get(ws.id) ?? -1];
       if (!def || def.branches.length === 0) continue;
       for (let bIdx = 0; bIdx < def.branches.length; bIdx++) {
@@ -214,7 +215,7 @@ export class EvolutionManager {
 
     const branchCandidates: EvolutionChoiceCard[] = [];
     for (const ws of weapons) {
-      if (!ws.owned) continue;
+      if (!ws.owned || ws.enabled === false) continue;
       const def = catalog.weapons[catalog.weaponById.get(ws.id) ?? -1];
       if (!def || def.branches.length === 0) continue;
       for (let bIdx = 0; bIdx < def.branches.length; bIdx++) {

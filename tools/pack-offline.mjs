@@ -12,9 +12,10 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
-const ROOT = process.cwd();
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST_DIR = path.join(ROOT, 'apps', 'web', 'dist');
 const RELEASE_DIR = path.join(ROOT, 'release');
 const BUNDLE_DIR = path.join(RELEASE_DIR, 'spectra-maidens-offline');
@@ -44,6 +45,49 @@ function copyDir(src, dst) {
 }
 
 copyDir(DIST_DIR, WWW_DIR);
+
+// Verify packaged bundle integrity: every local script/link asset in index.html + core runtime manifests must exist and be non-empty.
+function verifyOfflineWww(wwwRoot) {
+  const indexPath = path.join(wwwRoot, 'index.html');
+  const html = fs.readFileSync(indexPath, 'utf8');
+  const refErrors = [];
+  let checkedRefs = 0;
+  const tagRefRe = /<(?:script|link)\b[^>]*(?:src|href)=["']([^"']+)["'][^>]*>/gi;
+  let m;
+  while ((m = tagRefRe.exec(html)) !== null) {
+    const rawRef = m[1].trim();
+    if (/^(https?:|data:|mailto:|#|\/\/)/i.test(rawRef)) continue;
+    const cleanRef = rawRef.split(/[?#]/)[0].replace(/^\.\//, '').replace(/^\//, '');
+    if (!cleanRef) continue;
+    checkedRefs++;
+    const full = path.join(wwwRoot, cleanRef);
+    if (!fs.existsSync(full) || !fs.statSync(full).isFile() || fs.statSync(full).size === 0) {
+      refErrors.push(`Missing or empty HTML entry asset: ${rawRef}`);
+    }
+  }
+  if (checkedRefs === 0) {
+    refErrors.push('index.html contains no local script/link bundle references');
+  }
+
+  const requiredFiles = [
+    'assets/sprites/pixel-roster.json',
+    'assets/sprites/rig-manifest.json',
+  ];
+  for (const rel of requiredFiles) {
+    const full = path.join(wwwRoot, rel);
+    if (!fs.existsSync(full) || !fs.statSync(full).isFile() || fs.statSync(full).size === 0) {
+      refErrors.push(`Missing or empty required runtime manifest: ${rel}`);
+    }
+  }
+
+  if (refErrors.length > 0) {
+    console.error('Offline bundle verification failed:');
+    for (const err of refErrors) console.error('  -', err);
+    process.exit(1);
+  }
+}
+
+verifyOfflineWww(WWW_DIR);
 
 // 1. Windows zero-dependency double-click launcher (.bat -> PowerShell HttpListener)
 const batContent = `@echo off

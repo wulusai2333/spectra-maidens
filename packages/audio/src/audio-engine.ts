@@ -72,9 +72,10 @@ export class ArcadeAudioEngine {
   private tierLevel = 0; // 0: <50, 1: 50+ high arp, 2: 100+ shimmer harmony, 3: 150+ full drive
   private stateInitialized = false;
 
-  // Global voice cap (prevents WebAudio node storms under dense danmaku)
+  // Global SFX source-node cap (counts actual Oscillator/BufferSource nodes to prevent WebAudio node storms!)
   private activeSfxVoices = 0;
   private readonly maxSfxVoices = 16;
+  private readonly pendingVoiceTimers = new Set<number>();
 
   // Per-SFX cooldown timestamps (ms)
   private readonly lastPlayed = new Map<string, number>();
@@ -191,12 +192,19 @@ export class ArcadeAudioEngine {
     }
   }
 
-  private reserveVoice(durationMs: number): boolean {
-    if (this.activeSfxVoices >= this.maxSfxVoices) return false;
-    this.activeSfxVoices++;
-    window.setTimeout(() => {
-      this.activeSfxVoices = Math.max(0, this.activeSfxVoices - 1);
+  getActiveSfxVoices(): number {
+    return this.activeSfxVoices;
+  }
+
+  private reserveVoice(durationMs: number, sourceNodeCount = 1): boolean {
+    const cost = Math.max(1, Math.floor(sourceNodeCount));
+    if (this.activeSfxVoices + cost > this.maxSfxVoices) return false;
+    this.activeSfxVoices += cost;
+    const id = window.setTimeout(() => {
+      this.pendingVoiceTimers.delete(id);
+      this.activeSfxVoices = Math.max(0, this.activeSfxVoices - cost);
     }, Math.max(40, durationMs));
+    this.pendingVoiceTimers.add(id);
     return true;
   }
 
@@ -249,7 +257,8 @@ export class ArcadeAudioEngine {
 
       case 'sfx.fractal_arc': {
         // HIGH-VOLTAGE ARC CANNON: Punchy balanced low-freq coil buzz + crisp electric arc snap
-        if (!this.canPlay(kind, nowMs, 140) || !this.reserveVoice(180)) return;
+        const nodeCost = this.noiseBuf ? 2 : 1;
+        if (!this.canPlay(kind, nowMs, 140) || !this.reserveVoice(180, nodeCost)) return;
         const buzz = ctx.createOscillator();
         const buzzLp = ctx.createBiquadFilter();
         const buzzG = ctx.createGain();
@@ -321,7 +330,7 @@ export class ArcadeAudioEngine {
 
       case 'sfx.burst_chime': {
         // Prism Firework: crisp twin-spark blooming bell pop
-        if (!this.canPlay(kind, nowMs, 120) || !this.reserveVoice(140)) return;
+        if (!this.canPlay(kind, nowMs, 120) || !this.reserveVoice(140, 2)) return;
         const freqs = [1180 * pitch, 1760 * pitch];
         freqs.forEach((f, idx) => {
           const osc = ctx.createOscillator();
@@ -342,7 +351,7 @@ export class ArcadeAudioEngine {
 
       case 'sfx.resonance_ping': {
         // Abyssal Tuning Fork: pure dual-harmonic metallic resonance ping!
-        if (!this.canPlay(kind, nowMs, 105) || !this.reserveVoice(180)) return;
+        if (!this.canPlay(kind, nowMs, 105) || !this.reserveVoice(180, 2)) return;
         const ratios = [880 * pitch, 1318.5 * pitch];
         ratios.forEach((f, idx) => {
           const osc = ctx.createOscillator();
@@ -409,7 +418,7 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.upgrade_chime': {
-        if (!this.canPlay(kind, nowMs, 110) || !this.reserveVoice(300)) return;
+        if (!this.canPlay(kind, nowMs, 110) || !this.reserveVoice(300, 4)) return;
         const notes = [523.25, 659.25, 783.99, 1046.5];
         notes.forEach((freq, idx) => {
           const osc = ctx.createOscillator();
@@ -428,7 +437,7 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.major_warning': {
-        if (!this.canPlay(kind, nowMs, 600) || !this.reserveVoice(650)) return;
+        if (!this.canPlay(kind, nowMs, 600) || !this.reserveVoice(650, 3)) return;
         for (let b = 0; b < 3; b++) {
           const st = t + b * 0.22;
           const osc = ctx.createOscillator();
@@ -447,7 +456,7 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.overdrive_burst': {
-        if (!this.canPlay(kind, nowMs, 500) || !this.reserveVoice(580)) return;
+        if (!this.canPlay(kind, nowMs, 500) || !this.reserveVoice(580, 5)) return;
         const chord = [440, 554.37, 659.25, 880, 1108.73];
         chord.forEach((f, idx) => {
           const osc = ctx.createOscillator();
@@ -502,7 +511,7 @@ export class ArcadeAudioEngine {
 
       case 'sfx.extend_fanfare': {
         // Bright 1UP / Extend arpeggio!
-        if (!this.canPlay(kind, nowMs, 260) || !this.reserveVoice(600)) return;
+        if (!this.canPlay(kind, nowMs, 260) || !this.reserveVoice(600, 5)) return;
         [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((freq, idx) => {
           const osc = ctx.createOscillator();
           const g = ctx.createGain();
@@ -535,7 +544,7 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.ceasefire_alert': {
-        if (!this.canPlay(kind, nowMs, 260) || !this.reserveVoice(320)) return;
+        if (!this.canPlay(kind, nowMs, 260) || !this.reserveVoice(320, 2)) return;
         [440, 311.13].forEach((freq, idx) => {
           const osc = ctx.createOscillator();
           const g = ctx.createGain();
@@ -554,7 +563,7 @@ export class ArcadeAudioEngine {
       }
 
       case 'sfx.spell_bonus': {
-        if (!this.canPlay(kind, nowMs, 240) || !this.reserveVoice(520)) return;
+        if (!this.canPlay(kind, nowMs, 240) || !this.reserveVoice(520, 4)) return;
         [659.25, 880, 1174.66, 1567.98].forEach((freq, idx) => {
           const osc = ctx.createOscillator();
           const g = ctx.createGain();
@@ -587,6 +596,12 @@ export class ArcadeAudioEngine {
       window.clearInterval(this.seqTimer);
       this.seqTimer = null;
     }
+    if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+      for (const id of this.pendingVoiceTimers) {
+        window.clearTimeout(id);
+      }
+    }
+    this.pendingVoiceTimers.clear();
     if (!this.ctx) return;
     const bpm = this.extraMode
       ? (this.bossMode ? 178 : 168)
@@ -726,6 +741,12 @@ export class ArcadeAudioEngine {
       window.clearInterval(this.seqTimer);
       this.seqTimer = null;
     }
+    if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+      for (const id of this.pendingVoiceTimers) {
+        window.clearTimeout(id);
+      }
+    }
+    this.pendingVoiceTimers.clear();
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.onVisibilityChange);
     }

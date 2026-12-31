@@ -153,6 +153,9 @@ export function createHudController(deps: HudControllerDeps): HudController {
   const valScale = document.getElementById('val-scale')!;
   const valBeams = document.getElementById('val-beams')!;
   const barOverdrive = document.getElementById('bar-overdrive')!;
+  const btnOverdrive = document.getElementById('btn-overdrive') as HTMLButtonElement | null;
+  const pbOverdrive = document.getElementById('pb-overdrive') as HTMLButtonElement | null;
+  const btnThBomb = document.getElementById('btn-th-bomb') as HTMLButtonElement | null;
 
   const ptMetric1Lbl = document.getElementById('pt-metric1-lbl')!;
   const ptMetric2Lbl = document.getElementById('pt-metric2-lbl')!;
@@ -545,6 +548,16 @@ export function createHudController(deps: HudControllerDeps): HudController {
     valScale.textContent = `${tel.playerBulletCount} 弹`;
     valBeams.textContent = `光束 ${tel.beamCount} · 球 ${tel.pickupCount}`;
     barOverdrive.style.width = `${Math.round(tel.overdriveFrac * 100)}%`;
+    const touhouFrozen =
+      tel.touhou !== null &&
+      (tel.touhou.stagePhase === 'dialogue' ||
+        tel.touhou.stagePhase === 'game_over' ||
+        tel.touhou.stagePhase === 'victory' ||
+        tel.touhou.stagePhase === 'stage_clear');
+    const odDisabled = tel.paused || touhouFrozen;
+    if (btnOverdrive) btnOverdrive.disabled = odDisabled;
+    if (pbOverdrive) pbOverdrive.disabled = odDisabled;
+    if (btnThBomb) btnThBomb.disabled = odDisabled || (tel.touhou !== null && tel.touhou.bombs <= 0);
 
     const inCease = tel.ceasefireTicks > 0;
     const pipsHtml = Array.from({ length: tel.hitWarnMax }, (_, i) => {

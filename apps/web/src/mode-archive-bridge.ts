@@ -25,7 +25,7 @@ import {
   recordTouhouClearEntry,
   recordTouhouProgress,
   RunSaveManager,
-  saveArchive,
+  saveArchiveWithResult,
   TOUHOU_BADGE_1CC,
   TOUHOU_BADGE_EX,
   TOUHOU_BADGE_FS,
@@ -162,11 +162,24 @@ export function createModeArchiveBridge(deps: ModeArchiveBridgeDeps): ModeArchiv
     return runSaveMgr.loadRun();
   }
 
-  function flushArchiveIfDirty(): void {
-    if (!archiveDirty) return;
-    if (saveArchive(archive)) {
+  function formatStorageFailureText(
+    reason?: 'tab_conflict' | 'storage_unavailable' | 'quota_exceeded' | 'storage_error',
+  ): string {
+    if (reason === 'tab_conflict') return '⚠ 其他标签页有更新进度，已暂停覆盖';
+    if (reason === 'quota_exceeded') return '⚠ 本地存储空间不足，进度仅保留在内存中';
+    if (reason === 'storage_unavailable') return '⚠ 浏览器禁用了本地存储，进度仅保留在内存中';
+    return '⚠ 本地存档写入失败，进度仅保留在内存中';
+  }
+
+  function flushArchiveIfDirty(): boolean {
+    if (!archiveDirty) return true;
+    const res = saveArchiveWithResult(archive);
+    if (res.ok) {
       archiveDirty = false;
+      return true;
     }
+    lblSaveStatus.textContent = formatStorageFailureText(res.reason);
+    return false;
   }
 
   function recordCurrentIncrementalClear(tel: HudTelemetry): void {
@@ -210,8 +223,8 @@ export function createModeArchiveBridge(deps: ModeArchiveBridgeDeps): ModeArchiv
       lastSavedKills = world.totalKills;
       lblSaveStatus.textContent = `已存档 (${reason} · 第${world.depth}层)`;
       refreshContinueButton();
-    } else if (res.reason === 'tab_conflict') {
-      lblSaveStatus.textContent = '⚠ 其他标签页有更新进度，已暂停覆盖';
+    } else {
+      lblSaveStatus.textContent = formatStorageFailureText(res.reason);
     }
   }
 
@@ -321,6 +334,9 @@ export function createModeArchiveBridge(deps: ModeArchiveBridgeDeps): ModeArchiv
 
     document.querySelectorAll<HTMLButtonElement>('.preset-btn').forEach((b) => {
       b.classList.toggle('active', b.dataset.preset === world.autoPlayPreset);
+    });
+    document.querySelectorAll<HTMLButtonElement>('.labsim-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.labsim === world.labRuleSim);
     });
     btnAutoOd.textContent = `自动秘仪: ${world.autoOverdrive ? '开' : '关'}`;
     btnAutoOd.classList.toggle('active', world.autoOverdrive);
@@ -841,30 +857,61 @@ export function createModeArchiveBridge(deps: ModeArchiveBridgeDeps): ModeArchiv
       window.alert(msg);
       return;
     }
-    if (res.run) {
-      runSaveMgr.saveRun(res.run, { updateBackup: true, forceOverwrite: true });
-      if (arcadeSessionActive && world.mode === 'arcade') {
-        world.importSaveState(res.run);
-        if (res.run.playerCharacterId && res.run.playerCharacterId !== prefs.playerCharId) {
-          deps.applyPlayerSelection(res.run.playerCharacterId, prefs.playerTier, true);
-        }
-        lastSavedDepth = world.depth;
-        lastSavedKills = world.totalKills;
-        markIncrementalRestart();
+    if (res.run && arcadeSessionActive && world.mode === 'arcade') {
+      if (!world.importSaveState(res.run)) {
+        window.alert('存档进度数据校验失败，已取消导入，当前状态与本地存档未受影响。');
+        return;
       }
+      if (res.run.playerCharacterId && res.run.playerCharacterId !== prefs.playerCharId) {
+        deps.applyPlayerSelection(res.run.playerCharacterId, prefs.playerTier, true);
+      }
+      lastSavedDepth = world.depth;
+      lastSavedKills = world.totalKills;
+      markIncrementalRestart();
     }
+
+    let runSaved = true;
+    let runBackupUpdated = false;
+    let runFailReason: 'tab_conflict' | 'storage_unavailable' | 'quota_exceeded' | 'storage_error' | undefined;
+    if (res.run) {
+      const saveRes = runSaveMgr.saveRun(res.run, { updateBackup: true, forceOverwrite: true });
+      runSaved = saveRes.ok;
+      runBackupUpdated = !!saveRes.backupUpdated;
+      runFailReason = saveRes.reason;
+    }
+
+    let archiveSaved = true;
+    let archiveBackupUpdated = false;
+    let archiveFailReason: 'storage_unavailable' | 'quota_exceeded' | 'storage_error' | undefined;
     if (res.archive) {
       Object.assign(archive, res.archive);
-      saveArchive(archive, undefined, { skipMerge: true });
-      archiveDirty = false;
+      const archRes = saveArchiveWithResult(archive, undefined, { skipMerge: true });
+      archiveSaved = archRes.ok;
+      archiveBackupUpdated = !!archRes.backupUpdated;
+      archiveFailReason = archRes.reason;
+      archiveDirty = !archRes.ok;
     }
+
     refreshContinueButton();
     syncDevReleaseUi();
     const tel = world.getHudTelemetry();
     deps.syncDynamicPanels(tel);
     deps.updateHud(tel);
-    lblSaveStatus.textContent = '存档码导入成功（旧档已备份）';
-    window.alert('存档导入成功！如发现导错，可点击「恢复备份」一键回退。');
+
+    if (!runSaved || !archiveSaved) {
+      const failText = formatStorageFailureText(runFailReason ?? archiveFailReason);
+      lblSaveStatus.textContent = failText;
+      window.alert(`本地持久化写入失败（${failText}），导入数据仅临时保留在内存中，刷新后可能丢失。`);
+      return;
+    }
+
+    const anyBackup = runBackupUpdated || archiveBackupUpdated;
+    lblSaveStatus.textContent = anyBackup ? '存档码导入成功（旧档已备份）' : '存档码导入成功';
+    window.alert(
+      anyBackup
+        ? '存档导入成功！如发现导错，可点击「恢复备份」一键回退。'
+        : '存档导入成功！',
+    );
   });
 
   document.getElementById('btn-restore-backup')!.addEventListener('click', () => {

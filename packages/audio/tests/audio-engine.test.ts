@@ -366,4 +366,31 @@ describe('ArcadeAudioEngine', () => {
 
     engine.dispose();
   });
+
+  it('[P2-05] enforces the 16-node polyphony cap on actual multi-oscillator SFX source nodes and clears on dispose', () => {
+    const engine = new ArcadeAudioEngine();
+    engine.unlock();
+
+    // overdrive_burst creates 5 oscillators; 3 bursts reserve 15/16 nodes, 4th burst (needing 5) is blocked!
+    const oscStart = fakeCtx.oscillators.length;
+    for (let i = 0; i < 4; i++) {
+      nowMs += 1000;
+      engine.ingestCues([makeCue('sfx.overdrive_burst')]);
+    }
+    expect(fakeCtx.oscillators.length - oscStart).toBe(15);
+    expect(engine.getActiveSfxVoices()).toBe(15);
+
+    // Exactly 1 single-node SFX still fits (16/16), and a subsequent one is rejected
+    nowMs += 1000;
+    engine.ingestCues([makeCue('sfx.pickup_collect')]);
+    expect(fakeCtx.oscillators.length - oscStart).toBe(16);
+    expect(engine.getActiveSfxVoices()).toBe(16);
+
+    nowMs += 1000;
+    engine.ingestCues([makeCue('sfx.pickup_collect')]);
+    expect(fakeCtx.oscillators.length - oscStart).toBe(16);
+
+    engine.dispose();
+    expect(engine.getActiveSfxVoices()).toBe(0);
+  });
 });

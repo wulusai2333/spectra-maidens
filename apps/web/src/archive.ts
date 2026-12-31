@@ -1,4 +1,8 @@
-import type { GameSaveState, TouhouDifficulty } from '@danmaku/engine';
+import {
+  validateAndNormalizeSaveState,
+  type GameSaveState,
+  type TouhouDifficulty,
+} from '@danmaku/engine';
 
 export const ARCHIVE_STORAGE_KEY = 'prism-danmaku:archive:v1';
 export const ARCHIVE_BACKUP_KEY = 'prism-danmaku:archive:v1:backup';
@@ -88,7 +92,14 @@ export interface StoredRunEnvelope {
 
 export interface RunSaveResult {
   readonly ok: boolean;
-  readonly reason?: 'tab_conflict' | 'storage_error';
+  readonly reason?: 'tab_conflict' | 'storage_unavailable' | 'quota_exceeded' | 'storage_error';
+  readonly backupUpdated?: boolean;
+}
+
+export interface ArchiveSaveResult {
+  readonly ok: boolean;
+  readonly reason?: 'storage_unavailable' | 'quota_exceeded' | 'storage_error';
+  readonly backupUpdated?: boolean;
 }
 
 export interface TransferImportResult {
@@ -363,6 +374,54 @@ export function mergeArchives(base: ArchiveStore, incoming: ArchiveStore): Archi
   return out;
 }
 
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return typeof val === 'object' && val !== null && !Array.isArray(val);
+}
+
+function classifyStorageError(err: unknown): 'quota_exceeded' | 'storage_error' {
+  if (err && typeof err === 'object') {
+    const e = err as { name?: string; code?: number };
+    if (
+      e.name === 'QuotaExceededError' ||
+      e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+      e.code === 22 ||
+      e.code === 1014
+    ) {
+      return 'quota_exceeded';
+    }
+  }
+  return 'storage_error';
+}
+
+/**
+ * Validates that a parsed JSON value has actual ArchiveStore schema shape.
+ * Rejects empty objects `{}`, arrays `[]`, primitives, and malformed container types
+ * so corrupted primary slots properly fall back to backup without clobbering it.
+ */
+export function isValidArchiveObject(raw: unknown): raw is Partial<ArchiveStore> {
+  if (!isPlainObject(raw)) return false;
+  const hasCanonicalField =
+    isPlainObject(raw.touhouRecords) ||
+    isPlainObject(raw.touhouExtraRecord) ||
+    Array.isArray(raw.spellsSeen) ||
+    Array.isArray(raw.spellsCaptured) ||
+    Array.isArray(raw.aiSpellsCaptured) ||
+    Array.isArray(raw.touhouManualTop) ||
+    Array.isArray(raw.incrementalTop);
+  if (!hasCanonicalField) return false;
+  if (raw.touhouRecords !== undefined && !isPlainObject(raw.touhouRecords)) return false;
+  if (raw.touhouExtraRecord !== undefined && !isPlainObject(raw.touhouExtraRecord)) return false;
+  if (raw.spellsSeen !== undefined && !Array.isArray(raw.spellsSeen)) return false;
+  if (raw.spellsCaptured !== undefined && !Array.isArray(raw.spellsCaptured)) return false;
+  if (raw.aiSpellsCaptured !== undefined && !Array.isArray(raw.aiSpellsCaptured)) return false;
+  if (raw.touhouManualTop !== undefined && !Array.isArray(raw.touhouManualTop)) return false;
+  if (raw.incrementalTop !== undefined && !Array.isArray(raw.incrementalTop)) return false;
+  if (raw.touhouAiBest !== undefined && raw.touhouAiBest !== null && !isPlainObject(raw.touhouAiBest)) {
+    return false;
+  }
+  return true;
+}
+
 export function loadArchive(
   storage: Pick<Storage, 'getItem'> | null = getDefaultStorage(),
 ): ArchiveStore {
@@ -370,19 +429,72 @@ export function loadArchive(
   try {
     const primaryRaw = storage.getItem(ARCHIVE_STORAGE_KEY);
     if (primaryRaw) {
-      JSON.parse(primaryRaw);
-      return parseArchiveJson(primaryRaw);
+      const parsedPrimary: unknown = JSON.parse(primaryRaw);
+      if (isValidArchiveObject(parsedPrimary)) {
+        return parseArchiveJson(primaryRaw);
+      }
     }
   } catch {
     // Primary corrupted, fall back to backup slot below
   }
   try {
     const backupRaw = storage.getItem(ARCHIVE_BACKUP_KEY);
-    if (backupRaw) return parseArchiveJson(backupRaw);
+    if (backupRaw) {
+      const parsedBackup: unknown = JSON.parse(backupRaw);
+      if (isValidArchiveObject(parsedBackup)) {
+        return parseArchiveJson(backupRaw);
+      }
+    }
   } catch {
     // Ignore
   }
   return createDefaultArchive();
+}
+
+export function saveArchiveWithResult(
+  store: ArchiveStore,
+  storage: Pick<Storage, 'setItem'> & Partial<Pick<Storage, 'getItem'>> | null = getDefaultStorage(),
+  opts: { skipMerge?: boolean } = {},
+): ArchiveSaveResult {
+  if (!storage) return { ok: false, reason: 'storage_unavailable', backupUpdated: false };
+  try {
+    let toWrite = store;
+    let prevRaw: string | null = null;
+    let prevValid = false;
+    try {
+      prevRaw = typeof storage.getItem === 'function' ? storage.getItem(ARCHIVE_STORAGE_KEY) : null;
+      if (prevRaw) {
+        const parsedPrev: unknown = JSON.parse(prevRaw);
+        prevValid = isValidArchiveObject(parsedPrev);
+      }
+    } catch {
+      prevValid = false;
+    }
+
+    if (prevValid && prevRaw && !opts.skipMerge) {
+      toWrite = mergeArchives(parseArchiveJson(prevRaw), store);
+    }
+
+    // Write primary FIRST so a failed/quota-exceeded primary write NEVER clobbers the existing valid backup.
+    storage.setItem(ARCHIVE_STORAGE_KEY, JSON.stringify(toWrite));
+    if (toWrite !== store) {
+      // Reflect merged monotonic records back into caller's in-memory store only after primary succeeds
+      Object.assign(store, toWrite);
+    }
+
+    let backupUpdated = false;
+    if (prevValid && prevRaw) {
+      try {
+        storage.setItem(ARCHIVE_BACKUP_KEY, prevRaw);
+        backupUpdated = true;
+      } catch {
+        // Best-effort backup; never block primary save under tight quota
+      }
+    }
+    return { ok: true, backupUpdated };
+  } catch (err) {
+    return { ok: false, reason: classifyStorageError(err), backupUpdated: false };
+  }
 }
 
 export function saveArchive(
@@ -390,36 +502,7 @@ export function saveArchive(
   storage: Pick<Storage, 'setItem'> & Partial<Pick<Storage, 'getItem'>> | null = getDefaultStorage(),
   opts: { skipMerge?: boolean } = {},
 ): boolean {
-  if (!storage) return false;
-  try {
-    let toWrite = store;
-    const prevRaw = typeof storage.getItem === 'function' ? storage.getItem(ARCHIVE_STORAGE_KEY) : null;
-    if (prevRaw) {
-      let prevValid = false;
-      try {
-        const parsedPrev = JSON.parse(prevRaw);
-        prevValid = Boolean(parsedPrev && typeof parsedPrev === 'object');
-      } catch {
-        prevValid = false;
-      }
-      if (prevValid) {
-        if (!opts.skipMerge) {
-          toWrite = mergeArchives(parseArchiveJson(prevRaw), store);
-          // Reflect merged monotonic records back into caller's in-memory store
-          Object.assign(store, toWrite);
-        }
-        try {
-          storage.setItem(ARCHIVE_BACKUP_KEY, prevRaw);
-        } catch {
-          // Best-effort backup; never block primary save under tight quota
-        }
-      }
-    }
-    storage.setItem(ARCHIVE_STORAGE_KEY, JSON.stringify(toWrite));
-    return true;
-  } catch {
-    return false;
-  }
+  return saveArchiveWithResult(store, storage, opts).ok;
 }
 
 export function hasClearedMainTouhouRecord(archive: ArchiveStore): boolean {
@@ -558,12 +641,8 @@ export function recordIncrementalClearEntry(
 // ---------------------------------------------------------------------------
 
 export function migrateRunSave(raw: unknown): GameSaveState | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const obj = raw as Record<string, unknown>;
-  // Future v1 -> v2 schema migrations plug in here before final validation
-  if (obj.version !== 1) return null;
-  if (!Number.isFinite(obj.depth) || (obj.depth as number) < 1) return null;
-  return obj as unknown as GameSaveState;
+  // Future v1 -> v2 schema migrations plug in here before final strict validation
+  return validateAndNormalizeSaveState(raw);
 }
 
 function createTabId(): string {
@@ -637,7 +716,10 @@ export class RunSaveManager {
     } = {},
   ): RunSaveResult {
     const storage = opts.storage === undefined ? getDefaultStorage() : opts.storage;
-    if (!storage) return { ok: false, reason: 'storage_error' };
+    if (!storage) return { ok: false, reason: 'storage_unavailable', backupUpdated: false };
+
+    const cleanState = validateAndNormalizeSaveState(state);
+    if (!cleanState) return { ok: false, reason: 'storage_error', backupUpdated: false };
 
     try {
       const prevRaw = storage.getItem(SAVE_STORAGE_KEY);
@@ -648,7 +730,7 @@ export class RunSaveManager {
           existing.tabId !== this.tabId &&
           existing.savedAt > this.lastKnownSavedAt
         ) {
-          return { ok: false, reason: 'tab_conflict' };
+          return { ok: false, reason: 'tab_conflict', backupUpdated: false };
         }
       }
 
@@ -657,22 +739,26 @@ export class RunSaveManager {
         v: 1,
         tabId: this.tabId,
         savedAt: now,
-        data: state,
+        data: cleanState,
       };
       const serialized = JSON.stringify(envelope);
 
+      // Write primary FIRST so a quota/storage failure never overwrites an existing valid backup.
+      storage.setItem(SAVE_STORAGE_KEY, serialized);
+      this.lastKnownSavedAt = now;
+
+      let backupUpdated = false;
       if (opts.updateBackup && prevRaw && existing) {
         try {
           storage.setItem(SAVE_BACKUP_KEY, prevRaw);
+          backupUpdated = true;
         } catch {
-          // Best-effort backup; never block primary save under tight quota
+          // Best-effort backup; never fail primary save under tight quota
         }
       }
-      storage.setItem(SAVE_STORAGE_KEY, serialized);
-      this.lastKnownSavedAt = now;
-      return { ok: true };
-    } catch {
-      return { ok: false, reason: 'storage_error' };
+      return { ok: true, backupUpdated };
+    } catch (err) {
+      return { ok: false, reason: classifyStorageError(err), backupUpdated: false };
     }
   }
 

@@ -119,6 +119,7 @@ export interface TouhouDirectorHost {
   readonly pickups: PickupTable;
   readonly cues: BoundedRing<CueEvent>;
   readonly mode: GameMode;
+  readonly paused: boolean;
   readonly tick: number;
   readonly playerX: number;
   readonly playerY: number;
@@ -360,7 +361,15 @@ export function convertHostileBulletsToPointsForWorld(
 
 export function triggerTouhouBombForWorld(host: TouhouDirectorHost): boolean {
   const th = host.touhou;
-  if (th.bombs <= 0 || th.bombActiveTicks > 0) return false;
+  if (host.paused || th.bombs <= 0 || th.bombActiveTicks > 0 || th.respawnFlyTicks > 0) return false;
+  if (
+    th.stagePhase === 'dialogue' ||
+    th.stagePhase === 'game_over' ||
+    th.stagePhase === 'victory' ||
+    th.stagePhase === 'stage_clear'
+  ) {
+    return false;
+  }
   const ch = host.getActiveCharacter();
   const diff = TOUHOU_DIFFICULTIES[th.difficulty];
   const bombColor = ch.touhou.bombColorHex || STANDARD_CHARACTER_PROFILE.bombColorHex;

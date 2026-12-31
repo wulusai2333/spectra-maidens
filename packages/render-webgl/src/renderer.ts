@@ -51,25 +51,29 @@ function compileShader(gl: WebGL2RenderingContext, type: number, src: string): W
 }
 
 function linkProgram(gl: WebGL2RenderingContext, vs: string, fs: string): WebGLProgram {
-  const p = gl.createProgram();
-  if (!p) throw new Error('WebGL2 createProgram failed');
-  const v = compileShader(gl, gl.VERTEX_SHADER, vs);
-  const f = compileShader(gl, gl.FRAGMENT_SHADER, fs);
-  gl.attachShader(p, v);
-  gl.attachShader(p, f);
-  gl.linkProgram(p);
-  gl.deleteShader(v);
-  gl.deleteShader(f);
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
-    const log = gl.getProgramInfoLog(p) ?? 'unknown';
-    gl.deleteProgram(p);
-    throw new Error(`Program link error: ${log}`);
+  let p: WebGLProgram | null = null;
+  let v: WebGLShader | null = null;
+  let f: WebGLShader | null = null;
+  try {
+    p = gl.createProgram();
+    if (!p) throw new Error('WebGL2 createProgram failed');
+    v = compileShader(gl, gl.VERTEX_SHADER, vs);
+    f = compileShader(gl, gl.FRAGMENT_SHADER, fs);
+    gl.attachShader(p, v);
+    gl.attachShader(p, f);
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+      const log = gl.getProgramInfoLog(p) ?? 'unknown';
+      throw new Error(`Program link error: ${log}`);
+    }
+    return p;
+  } catch (err) {
+    if (p) gl.deleteProgram(p);
+    throw err;
+  } finally {
+    if (v) gl.deleteShader(v);
+    if (f) gl.deleteShader(f);
   }
-  return p;
-}
-
-function unpackRgbNorm(hex: number): [number, number, number] {
-  return [((hex >> 16) & 0xff) / 255, ((hex >> 8) & 0xff) / 255, (hex & 0xff) / 255];
 }
 
 /** Deterministic fast hash for procedural jagged Fractal Arc Lightning vertices (re-jitters every 2 ticks!). */
@@ -110,21 +114,25 @@ const MAX_TRAIL_SAMPLES = 12;
 export class WebGLDanmakuRenderer {
   readonly canvas: HTMLCanvasElement;
   private readonly gl: WebGL2RenderingContext;
-  private bgProg!: WebGLProgram;
-  private sdfProg!: WebGLProgram;
-  private beamProg!: WebGLProgram;
-  private spriteProg!: WebGLProgram;
+  private bgProg: WebGLProgram | null = null;
+  private sdfProg: WebGLProgram | null = null;
+  private beamProg: WebGLProgram | null = null;
+  private spriteProg: WebGLProgram | null = null;
 
-  private emptyVao!: WebGLVertexArrayObject;
-  private sdfVao!: WebGLVertexArrayObject;
-  private sdfQuadBuf!: WebGLBuffer;
-  private sdfInstanceBuf!: WebGLBuffer;
-  private beamVao!: WebGLVertexArrayObject;
-  private beamVertexBuf!: WebGLBuffer;
-  private spriteVao!: WebGLVertexArrayObject;
-  private spriteQuadBuf!: WebGLBuffer;
+  private emptyVao: WebGLVertexArrayObject | null = null;
+  private sdfVao: WebGLVertexArrayObject | null = null;
+  private sdfQuadBuf: WebGLBuffer | null = null;
+  private sdfInstanceBuf: WebGLBuffer | null = null;
+  private beamVao: WebGLVertexArrayObject | null = null;
+  private beamVertexBuf: WebGLBuffer | null = null;
+  private spriteVao: WebGLVertexArrayObject | null = null;
+  private spriteQuadBuf: WebGLBuffer | null = null;
   private contextLost = false;
+  private restorePending = false;
+  private restoreRetryCount = 0;
+  private nextRestoreTryMs = 0;
   private disposed = false;
+  private readonly uvScratch = new Float32Array(4);
   private readonly spriteTextures = new Map<number, { tex: WebGLTexture; aspect: number }>();
   private readonly spriteTextureSources = new Map<number, { url: string; pixelArt?: boolean }>();
   private readonly spriteLoadGen = new Map<number, number>();
@@ -193,6 +201,8 @@ export class WebGLDanmakuRenderer {
     this.onContextLost = (e: Event) => {
       e.preventDefault();
       this.contextLost = true;
+      this.restorePending = false;
+      this.restoreRetryCount = 0;
     };
     this.onContextRestored = () => {
       this.handleContextRestored();
@@ -307,14 +317,45 @@ export class WebGLDanmakuRenderer {
     gl.bindVertexArray(null);
   }
 
+  private releaseCoreGlResources(): void {
+    const gl = this.gl;
+    if (this.bgProg) { gl.deleteProgram(this.bgProg); this.bgProg = null; }
+    if (this.sdfProg) { gl.deleteProgram(this.sdfProg); this.sdfProg = null; }
+    if (this.beamProg) { gl.deleteProgram(this.beamProg); this.beamProg = null; }
+    if (this.spriteProg) { gl.deleteProgram(this.spriteProg); this.spriteProg = null; }
+    if (this.emptyVao) { gl.deleteVertexArray(this.emptyVao); this.emptyVao = null; }
+    if (this.sdfVao) { gl.deleteVertexArray(this.sdfVao); this.sdfVao = null; }
+    if (this.beamVao) { gl.deleteVertexArray(this.beamVao); this.beamVao = null; }
+    if (this.spriteVao) { gl.deleteVertexArray(this.spriteVao); this.spriteVao = null; }
+    if (this.sdfQuadBuf) { gl.deleteBuffer(this.sdfQuadBuf); this.sdfQuadBuf = null; }
+    if (this.sdfInstanceBuf) { gl.deleteBuffer(this.sdfInstanceBuf); this.sdfInstanceBuf = null; }
+    if (this.beamVertexBuf) { gl.deleteBuffer(this.beamVertexBuf); this.beamVertexBuf = null; }
+    if (this.spriteQuadBuf) { gl.deleteBuffer(this.spriteQuadBuf); this.spriteQuadBuf = null; }
+  }
+
   private handleContextRestored(): void {
+    if (this.disposed) return;
     try {
-      // Old WebGLTexture handles belong to the lost context; discard references and re-upload.
+      // Old WebGL handles belong to the lost context; clear references before recreating.
+      this.bgProg = null;
+      this.sdfProg = null;
+      this.beamProg = null;
+      this.spriteProg = null;
+      this.emptyVao = null;
+      this.sdfVao = null;
+      this.beamVao = null;
+      this.spriteVao = null;
+      this.sdfQuadBuf = null;
+      this.sdfInstanceBuf = null;
+      this.beamVertexBuf = null;
+      this.spriteQuadBuf = null;
       this.spriteTextures.clear();
       this.rigAtlasTextures.clear();
       this.initGlResources();
       this.resize(this.viewport.cssWidth, this.viewport.cssHeight, this.viewport.dpr);
       this.contextLost = false;
+      this.restorePending = false;
+      this.restoreRetryCount = 0;
       for (const [slotId, src] of this.spriteTextureSources.entries()) {
         void this.loadSpriteTexture(slotId, src.url, src.pixelArt);
       }
@@ -322,7 +363,13 @@ export class WebGLDanmakuRenderer {
         void this.loadRigAtlasTexture(slotId, url);
       }
     } catch {
+      // Clean up any partially created GL resources from this failed restore attempt and schedule retry.
+      this.releaseCoreGlResources();
       this.contextLost = true;
+      this.restoreRetryCount++;
+      this.restorePending = this.restoreRetryCount < 5;
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      this.nextRestoreTryMs = now + Math.min(2000, 120 * (1 << (this.restoreRetryCount - 1)));
     }
   }
 
@@ -546,7 +593,18 @@ export class WebGLDanmakuRenderer {
   }
 
   render(snap: RenderSnapshot, dtSec: number): void {
-    if (this.contextLost) return;
+    if (this.disposed) return;
+    if (this.contextLost) {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (
+        this.restorePending &&
+        now >= this.nextRestoreTryMs &&
+        (typeof this.gl.isContextLost !== 'function' || !this.gl.isContextLost())
+      ) {
+        this.handleContextRestored();
+      }
+      if (this.contextLost) return;
+    }
     const gl = this.gl;
     const vp = this.viewport;
 
@@ -600,7 +658,9 @@ export class WebGLDanmakuRenderer {
     const ah = vp.arenaPixelH / vp.cssHeight;
     const ay0 = 1.0 - (vp.arenaOffsetY + vp.arenaPixelH) / vp.cssHeight;
     gl.uniform4f(this.bgU.uArenaRect!, ax0, ay0, aw, ah);
-    const [fr, fg, fb] = unpackRgbNorm(snap.edgeFlashColor);
+    const fr = ((snap.edgeFlashColor >> 16) & 0xff) / 255;
+    const fg = ((snap.edgeFlashColor >> 8) & 0xff) / 255;
+    const fb = (snap.edgeFlashColor & 0xff) / 255;
     gl.uniform3f(this.bgU.uEdgeFlashColor!, fr, fg, fb);
     gl.uniform1f(this.bgU.uEdgeFlashAlpha!, snap.edgeFlashAlpha);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -849,6 +909,37 @@ export class WebGLDanmakuRenderer {
     gl.disable(gl.SCISSOR_TEST);
   }
 
+  private writeBeamVertex(
+    x: number,
+    y: number,
+    u: number,
+    v: number,
+    cr: number,
+    cg: number,
+    cb: number,
+    rr: number,
+    rg: number,
+    rb: number,
+    alpha: number,
+    mode: number,
+  ): void {
+    const i = this.beamFloatCursor;
+    const verts = this.beamVerts;
+    verts[i] = x;
+    verts[i + 1] = y;
+    verts[i + 2] = u;
+    verts[i + 3] = v;
+    verts[i + 4] = cr;
+    verts[i + 5] = cg;
+    verts[i + 6] = cb;
+    verts[i + 7] = rr;
+    verts[i + 8] = rg;
+    verts[i + 9] = rb;
+    verts[i + 10] = alpha;
+    verts[i + 11] = mode;
+    this.beamFloatCursor = i + BEAM_VERTEX_FLOATS;
+  }
+
   /**
    * Emits continuous mitered curved ribbon trails along each live homing seeker's true flight path.
    * u = 0 at the missile tail, u = 1 at the oldest wispy tail sample -> silky gap-free taper!
@@ -864,8 +955,12 @@ export class WebGLDanmakuRenderer {
       const coreHex = trails.coreColorAt(t);
       const rimHex = trails.rimColorAt(t);
       const halfWidth = trails.headWidthAt(t);
-      const [cr, cg, cb] = unpackRgbNorm(coreHex);
-      const [rr, rg, rb] = unpackRgbNorm(rimHex);
+      const cr = ((coreHex >> 16) & 0xff) / 255;
+      const cg = ((coreHex >> 8) & 0xff) / 255;
+      const cb = (coreHex & 0xff) / 255;
+      const rr = ((rimHex >> 16) & 0xff) / 255;
+      const rg = ((rimHex >> 8) & 0xff) / 255;
+      const rb = (rimHex & 0xff) / 255;
 
       // Build sampled polyline from newest (head, u=0) backwards to oldest (tail, u=1)
       const ptCount = segs + 1;
@@ -897,28 +992,12 @@ export class WebGLDanmakuRenderer {
 
         if (hasPrev) {
           if (this.beamFloatCursor + 6 * BEAM_VERTEX_FLOATS > this.beamVerts.length) return;
-          const writeV = (x: number, y: number, uu: number, vv: number) => {
-            const i = this.beamFloatCursor;
-            this.beamVerts[i] = x;
-            this.beamVerts[i + 1] = y;
-            this.beamVerts[i + 2] = uu;
-            this.beamVerts[i + 3] = vv;
-            this.beamVerts[i + 4] = cr;
-            this.beamVerts[i + 5] = cg;
-            this.beamVerts[i + 6] = cb;
-            this.beamVerts[i + 7] = rr;
-            this.beamVerts[i + 8] = rg;
-            this.beamVerts[i + 9] = rb;
-            this.beamVerts[i + 10] = alpha;
-            this.beamVerts[i + 11] = 3.0;
-            this.beamFloatCursor += BEAM_VERTEX_FLOATS;
-          };
-          writeV(prevLx, prevLy, prevU, 1);
-          writeV(prevRx, prevRy, prevU, -1);
-          writeV(lx, ly, u, 1);
-          writeV(prevRx, prevRy, prevU, -1);
-          writeV(rx, ry, u, -1);
-          writeV(lx, ly, u, 1);
+          this.writeBeamVertex(prevLx, prevLy, prevU, 1, cr, cg, cb, rr, rg, rb, alpha, 3.0);
+          this.writeBeamVertex(prevRx, prevRy, prevU, -1, cr, cg, cb, rr, rg, rb, alpha, 3.0);
+          this.writeBeamVertex(lx, ly, u, 1, cr, cg, cb, rr, rg, rb, alpha, 3.0);
+          this.writeBeamVertex(prevRx, prevRy, prevU, -1, cr, cg, cb, rr, rg, rb, alpha, 3.0);
+          this.writeBeamVertex(rx, ry, u, -1, cr, cg, cb, rr, rg, rb, alpha, 3.0);
+          this.writeBeamVertex(lx, ly, u, 1, cr, cg, cb, rr, rg, rb, alpha, 3.0);
         }
 
         prevLx = lx; prevLy = ly;
@@ -982,30 +1061,18 @@ export class WebGLDanmakuRenderer {
     const len = Math.hypot(dx, dy) || 1;
     const nx = (-dy / len) * halfWidth;
     const ny = (dx / len) * halfWidth;
-    const [cr, cg, cb] = unpackRgbNorm(coreHex);
-    const [rr, rg, rb] = unpackRgbNorm(rimHex);
-    const writeV = (x: number, y: number, u: number, v: number) => {
-      const i = this.beamFloatCursor;
-      this.beamVerts[i] = x;
-      this.beamVerts[i + 1] = y;
-      this.beamVerts[i + 2] = u;
-      this.beamVerts[i + 3] = v;
-      this.beamVerts[i + 4] = cr;
-      this.beamVerts[i + 5] = cg;
-      this.beamVerts[i + 6] = cb;
-      this.beamVerts[i + 7] = rr;
-      this.beamVerts[i + 8] = rg;
-      this.beamVerts[i + 9] = rb;
-      this.beamVerts[i + 10] = alpha;
-      this.beamVerts[i + 11] = 3.0;
-      this.beamFloatCursor += BEAM_VERTEX_FLOATS;
-    };
-    writeV(x1 + nx, y1 + ny, u0, 1);
-    writeV(x1 - nx, y1 - ny, u0, -1);
-    writeV(x2 + nx, y2 + ny, u1, 1);
-    writeV(x1 - nx, y1 - ny, u0, -1);
-    writeV(x2 - nx, y2 - ny, u1, -1);
-    writeV(x2 + nx, y2 + ny, u1, 1);
+    const cr = ((coreHex >> 16) & 0xff) / 255;
+    const cg = ((coreHex >> 8) & 0xff) / 255;
+    const cb = (coreHex & 0xff) / 255;
+    const rr = ((rimHex >> 16) & 0xff) / 255;
+    const rg = ((rimHex >> 8) & 0xff) / 255;
+    const rb = (rimHex & 0xff) / 255;
+    this.writeBeamVertex(x1 + nx, y1 + ny, u0, 1, cr, cg, cb, rr, rg, rb, alpha, 3.0);
+    this.writeBeamVertex(x1 - nx, y1 - ny, u0, -1, cr, cg, cb, rr, rg, rb, alpha, 3.0);
+    this.writeBeamVertex(x2 + nx, y2 + ny, u1, 1, cr, cg, cb, rr, rg, rb, alpha, 3.0);
+    this.writeBeamVertex(x1 - nx, y1 - ny, u0, -1, cr, cg, cb, rr, rg, rb, alpha, 3.0);
+    this.writeBeamVertex(x2 - nx, y2 - ny, u1, -1, cr, cg, cb, rr, rg, rb, alpha, 3.0);
+    this.writeBeamVertex(x2 + nx, y2 + ny, u1, 1, cr, cg, cb, rr, rg, rb, alpha, 3.0);
   }
 
   private pushFractalBolt(
@@ -1072,38 +1139,25 @@ export class WebGLDanmakuRenderer {
     const nx = (-dy / len) * halfWidth;
     const ny = (dx / len) * halfWidth;
 
-    const [cr, cg, cb] = unpackRgbNorm(coreHex);
-    const [rr, rg, rb] = unpackRgbNorm(rimHex);
-
-    const writeV = (x: number, y: number, u: number, v: number) => {
-      const i = this.beamFloatCursor;
-      this.beamVerts[i] = x;
-      this.beamVerts[i + 1] = y;
-      this.beamVerts[i + 2] = u;
-      this.beamVerts[i + 3] = v;
-      this.beamVerts[i + 4] = cr;
-      this.beamVerts[i + 5] = cg;
-      this.beamVerts[i + 6] = cb;
-      this.beamVerts[i + 7] = rr;
-      this.beamVerts[i + 8] = rg;
-      this.beamVerts[i + 9] = rb;
-      this.beamVerts[i + 10] = alpha;
-      this.beamVerts[i + 11] = mode;
-      this.beamFloatCursor += BEAM_VERTEX_FLOATS;
-    };
+    const cr = ((coreHex >> 16) & 0xff) / 255;
+    const cg = ((coreHex >> 8) & 0xff) / 255;
+    const cb = (coreHex & 0xff) / 255;
+    const rr = ((rimHex >> 16) & 0xff) / 255;
+    const rg = ((rimHex >> 8) & 0xff) / 255;
+    const rb = (rimHex & 0xff) / 255;
 
     const ax = x1 - nx; const ay = y1 - ny;
     const bx = x1 + nx; const by = y1 + ny;
     const cx = x2 - nx; const cy = y2 - ny;
     const ex = x2 + nx; const ey = y2 + ny;
 
-    writeV(ax, ay, 0, -1);
-    writeV(bx, by, 0, 1);
-    writeV(cx, cy, 1, -1);
+    this.writeBeamVertex(ax, ay, 0, -1, cr, cg, cb, rr, rg, rb, alpha, mode);
+    this.writeBeamVertex(bx, by, 0, 1, cr, cg, cb, rr, rg, rb, alpha, mode);
+    this.writeBeamVertex(cx, cy, 1, -1, cr, cg, cb, rr, rg, rb, alpha, mode);
 
-    writeV(bx, by, 0, 1);
-    writeV(ex, ey, 1, 1);
-    writeV(cx, cy, 1, -1);
+    this.writeBeamVertex(bx, by, 0, 1, cr, cg, cb, rr, rg, rb, alpha, mode);
+    this.writeBeamVertex(ex, ey, 1, 1, cr, cg, cb, rr, rg, rb, alpha, mode);
+    this.writeBeamVertex(cx, cy, 1, -1, cr, cg, cb, rr, rg, rb, alpha, mode);
   }
 
   private partitionUnitSprites(units: InstanceLayerBuffer): boolean {
@@ -1165,8 +1219,13 @@ export class WebGLDanmakuRenderer {
     gl.uniform1f(this.spriteU.uBloomBoost!, this.bloomEnabled ? 1.0 : 0.0);
     gl.uniform1f(this.spriteU.uTime!, timeSec);
     if (tintHex !== undefined && tintStrength > 0.001) {
-      const [tr, tg, tb] = unpackRgbNorm(tintHex);
-      gl.uniform4f(this.spriteU.uTint!, tr, tg, tb, tintStrength);
+      gl.uniform4f(
+        this.spriteU.uTint!,
+        ((tintHex >> 16) & 0xff) / 255,
+        ((tintHex >> 8) & 0xff) / 255,
+        (tintHex & 0xff) / 255,
+        tintStrength,
+      );
     } else {
       gl.uniform4f(this.spriteU.uTint!, 0.0, 0.0, 0.0, 0.0);
     }
@@ -1217,8 +1276,12 @@ export class WebGLDanmakuRenderer {
     tilt: number,
     timeSec: number,
     dtSec: number,
-  ): [number, number, number, number] {
-    if (cols <= 1 && rows <= 1) return [0, 0, 1, 1];
+  ): Float32Array {
+    const out = this.uvScratch;
+    if (cols <= 1 && rows <= 1) {
+      out[0] = 0; out[1] = 0; out[2] = 1; out[3] = 1;
+      return out;
+    }
     let st = this.spriteAnims.get(entityKey);
     if (!st) {
       st = { bankLevel: 0, bankDir: 0, animTime: 0, lastSeenSec: timeSec };
@@ -1274,7 +1337,12 @@ export class WebGLDanmakuRenderer {
     const cellH = 1.0 / rows;
     const u0 = col * cellW;
     const v0 = row * cellH;
-    return flipX ? [u0 + cellW, v0, -cellW, cellH] : [u0, v0, cellW, cellH];
+    if (flipX) {
+      out[0] = u0 + cellW; out[1] = v0; out[2] = -cellW; out[3] = cellH;
+    } else {
+      out[0] = u0; out[1] = v0; out[2] = cellW; out[3] = cellH;
+    }
+    return out;
   }
 
   /**
@@ -1317,12 +1385,10 @@ export class WebGLDanmakuRenderer {
     }
     if (!this.afterimagesEnabled || this.qualityTier === 'low' || samples.length < 3) return;
 
-    // Sample 2 spaced ghosts (older dimmer first, then closer brighter ghost)
-    const ghostSpecs: readonly [number, number][] = [
-      [Math.max(0, samples.length - 8), 0.16 * trailAlphaMul],
-      [Math.max(0, samples.length - 4), 0.30 * trailAlphaMul],
-    ];
-    for (const [idx, gAlpha] of ghostSpecs) {
+    // Sample 2 spaced ghosts (older dimmer first, then closer brighter ghost — zero allocation)
+    for (let g = 0; g < 2; g++) {
+      const idx = g === 0 ? Math.max(0, samples.length - 8) : Math.max(0, samples.length - 4);
+      const gAlpha = (g === 0 ? 0.16 : 0.30) * trailAlphaMul;
       const s = samples[idx]!;
       const moved = Math.hypot(x - s.x, y - s.y);
       if (moved < 1.2) continue;
@@ -1462,7 +1528,7 @@ export class WebGLDanmakuRenderer {
           st.lastX = x;
         }
         const unitTilt = Math.max(-0.4, Math.min(0.4, (st.smoothVx ?? 0) / 180));
-        [uvX, uvY, uvW, uvH] = this.resolveAvatarSheetUv(
+        const uv = this.resolveAvatarSheetUv(
           entityKey,
           sheetCols,
           sheetRows,
@@ -1471,6 +1537,7 @@ export class WebGLDanmakuRenderer {
           snap.timeSec,
           stepRig ? rigDt : 0,
         );
+        uvX = uv[0]!; uvY = uv[1]!; uvW = uv[2]!; uvH = uv[3]!;
       }
 
       // 3-Tier Visual Hierarchy driven by unit rank (0 = Q mob, 1 = Chibi midboss/elite, 2 = Full Boss)!
@@ -1662,9 +1729,11 @@ export class WebGLDanmakuRenderer {
     const sheetFps = effMetrics?.sheetFps ?? 8;
     const cellAspect = entry.aspect * (sheetRows / sheetCols);
 
-    const [uvX, uvY, uvW, uvH] = isAnimSheet
-      ? this.resolveAvatarSheetUv('avatar', sheetCols, sheetRows, sheetFps, av.tilt, snap.timeSec, rigDt)
-      : [0.0, 0.0, 1.0, 1.0];
+    let uvX = 0.0; let uvY = 0.0; let uvW = 1.0; let uvH = 1.0;
+    if (isAnimSheet) {
+      const uv = this.resolveAvatarSheetUv('avatar', sheetCols, sheetRows, sheetFps, av.tilt, snap.timeSec, rigDt);
+      uvX = uv[0]!; uvY = uv[1]!; uvW = uv[2]!; uvH = uv[3]!;
+    }
 
     // When an authentic 8-frame Touhou torso-anchored sheet is active:
     // - Disable synthetic hover bob, squash/breath scaling, and quad rotation so NEAREST pixels
@@ -1851,21 +1920,11 @@ export class WebGLDanmakuRenderer {
 
   dispose(): void {
     this.disposed = true;
+    this.restorePending = false;
     this.canvas.removeEventListener('webglcontextlost', this.onContextLost);
     this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
     const gl = this.gl;
-    gl.deleteProgram(this.bgProg);
-    gl.deleteProgram(this.sdfProg);
-    gl.deleteProgram(this.beamProg);
-    gl.deleteProgram(this.spriteProg);
-    gl.deleteVertexArray(this.emptyVao);
-    gl.deleteVertexArray(this.sdfVao);
-    gl.deleteVertexArray(this.beamVao);
-    gl.deleteVertexArray(this.spriteVao);
-    gl.deleteBuffer(this.sdfQuadBuf);
-    gl.deleteBuffer(this.sdfInstanceBuf);
-    gl.deleteBuffer(this.beamVertexBuf);
-    gl.deleteBuffer(this.spriteQuadBuf);
+    this.releaseCoreGlResources();
     for (const entry of this.spriteTextures.values()) {
       gl.deleteTexture(entry.tex);
     }

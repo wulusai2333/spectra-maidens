@@ -687,4 +687,6 @@ export interface GameSaveState {
     readonly totalEarned: number;
     readonly buffs: EvolutionBuffSummary;
   };
+  /** Optional deterministic PRNG stream states for exact post-load reproducibility. */
+  readonly rngState?: Record<string, readonly [number, number, number, number]>;
 }

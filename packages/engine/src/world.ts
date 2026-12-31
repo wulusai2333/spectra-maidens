@@ -335,7 +335,7 @@ export class GameWorld {
     | 'portal_blink'
     | 'dummies' = 'mixed';
 
-  // Pre-allocated scratch BigNums & compact active-enemy collision buffers (Zero-GC hot path!)
+  // Pre-allocated scratch BigNums, compact active-enemy buffers & reusable host adapters (Zero-GC hot path!)
   /** @internal */ readonly tmpA: BigNum = { m: 0, e: 0 };
   /** @internal */ readonly tmpB: BigNum = { m: 0, e: 0 };
   /** @internal */ readonly aeRow = new Int32Array(1024);
@@ -343,6 +343,31 @@ export class GameWorld {
   /** @internal */ readonly aeY = new Float64Array(1024);
   /** @internal */ readonly aeR = new Float32Array(1024);
   /** @internal */ readonly aeHandle = new Float64Array(1024);
+  private readonly directorApi: {
+    depth: number;
+    enemyCount: number;
+    activeBossRow: number;
+    activeEliteGateCount: number;
+    tempoMul: number;
+    spawnById: (enemyId: string, x: number, y: number, elite: boolean, p0?: number, p1?: number, p2?: number) => number;
+    linkChain: (prevRow: number, nextRow: number) => void;
+    markBossRow: (row: number) => void;
+    onBossWarning: (bossName: string) => void;
+  };
+  private readonly beamHostCache: {
+    enemies: EnemyTable;
+    beams: BeamTable;
+    anchors: AnchorTable;
+    tick: number;
+    rng: ReturnType<RngBank['stream']>;
+    prismTeslaSynergyActive: boolean;
+    prismCanopySynergyActive: boolean;
+    bonusSplitCount: number;
+    damageEnemy: BeamCombatHost['damageEnemy'];
+    pushCue: BeamCombatHost['pushCue'];
+    spawnCrystalOnKill: BeamCombatHost['spawnCrystalOnKill'];
+    spawnBeamRow: BeamCombatHost['spawnBeamRow'];
+  };
 
   constructor(catalog: CompiledCatalog, config: WorldConfig = {}) {
     this.catalog = catalog;
@@ -353,6 +378,58 @@ export class GameWorld {
     this.enemies = new EnemyTable(config.enemyCapacity ?? 1024);
     this.beams = new BeamTable(config.beamCapacity ?? 4096);
     this.anchors = new AnchorTable(128);
+
+    this.directorApi = {
+      depth: 1,
+      enemyCount: 0,
+      activeBossRow: -1,
+      activeEliteGateCount: 0,
+      tempoMul: 1,
+      spawnById: (enemyId: string, x: number, y: number, elite: boolean, p0 = 0, p1 = 0, p2 = 0) => {
+        const idx = this.catalog.enemyById.get(enemyId) ?? 0;
+        return this.spawnEnemyByIndex(idx, x, y, elite, p0, p1, p2);
+      },
+      linkChain: (prevRow: number, nextRow: number) => {
+        if (prevRow >= 0 && nextRow >= 0 && this.enemies.pool.alive[prevRow] === 1 && this.enemies.pool.alive[nextRow] === 1) {
+          this.enemies.chainPrevHandle[nextRow] = this.enemies.pool.handleOf(prevRow);
+        }
+      },
+      markBossRow: (row: number) => {
+        this.activeBossRow = row;
+      },
+      onBossWarning: (bossName: string) => {
+        this.spellBannerText = `WARNING · ${bossName}`;
+        this.spellBannerTicks = 290;
+        this.cues.push({
+          kind: 'sfx.major_warning',
+          x: ARENA_WIDTH * 0.5,
+          y: 220,
+          radius: 0,
+          color: 0xff3b5c,
+          intensity: 1.2,
+          priority: 0,
+        });
+      },
+    };
+
+    this.beamHostCache = {
+      enemies: this.enemies,
+      beams: this.beams,
+      anchors: this.anchors,
+      tick: 0,
+      rng: this.rng.stream('beams'),
+      prismTeslaSynergyActive: false,
+      prismCanopySynergyActive: false,
+      bonusSplitCount: 0,
+      damageEnemy: (row, dm, de, wIdx, shock) => this.damageEnemy(row, dm, de, wIdx, shock),
+      pushCue: (cue) => this.cues.push(cue),
+      spawnCrystalOnKill: (cx, cy, dm, de, wIdx) => {
+        // Prism Kaleidoscope highlight: slain target leaves a 0.6s floating prism crystal for relay reflection!
+        this.spawnAnchor(ANCHOR_PRISM_CRYSTAL, cx, cy, 24, 36, 36, 0xfef08a, dm, de, wIdx, 0, 1, 0);
+      },
+      spawnBeamRow: (k, x1, y1, x2, y2, w, rad, cc, rc, warm, act, fade, seed, dt, jit, fl) =>
+        this.spawnBeamRow(k, x1, y1, x2, y2, w, rad, cc, rc, warm, act, fade, seed, dt, jit, fl),
+    };
 
     this.weaponStates = catalog.weapons.map((w, idx) => ({
       owned: idx === 0 || (this.mode === 'sandbox' && (w.category === 'signature' || idx < 3)),
@@ -462,6 +539,7 @@ export class GameWorld {
     this.mode = mode;
     this.tick = 0;
     this.paused = false;
+    this.rng.reset();
     this.playerBullets.pool.clear();
     this.enemyBullets.pool.clear();
     this.enemies.pool.clear();
@@ -528,8 +606,11 @@ export class GameWorld {
       return;
     }
 
+    // Clear all Touhou runtime timers/practice state cleanly when leaving Touhou or Spell Practice
+    this.touhou = createInitialTouhouState(touhouDifficulty);
     if (mode === 'sandbox') {
-      this.touhou.practiceSpellId = null;
+      this.labRuleSim = 'invuln';
+      this.sandboxAutoSpawn = true;
     }
 
     const prestigeMods = computePrestigeModifiers(this.prestige);
@@ -595,6 +676,8 @@ export class GameWorld {
 
   setLabRuleSim(sim: LabRuleSim): void {
     this.labRuleSim = sim;
+    this.overdriveTicks = 0;
+    this.invulnTicks = 0;
     if (sim === 'touhou') {
       this.touhou = createInitialTouhouState(this.touhou.difficulty);
       this.touhou.power = 4.0;
@@ -603,7 +686,7 @@ export class GameWorld {
     } else {
       this.hitWarnCount = 0;
       this.ceasefireTicks = 0;
-      this.touhou.practiceSpellId = null;
+      this.touhou = createInitialTouhouState(this.touhou.difficulty);
     }
   }
 
@@ -712,10 +795,16 @@ export class GameWorld {
     }
     const prevPhase = this.touhou.preGameOverPhase;
     this.touhou.preGameOverPhase = null;
-    this.touhou.stagePhase = this.activeBossRow >= 0
-      ? 'boss'
-      : this.touhou.midbossRow >= 0
-        ? 'midboss'
+    const midbossAlive =
+      this.touhou.midbossRow >= 0 && this.enemies.pool.alive[this.touhou.midbossRow] === 1;
+    const mainBossAlive =
+      this.activeBossRow >= 0 &&
+      this.activeBossRow !== this.touhou.midbossRow &&
+      this.enemies.pool.alive[this.activeBossRow] === 1;
+    this.touhou.stagePhase = midbossAlive
+      ? 'midboss'
+      : mainBossAlive
+        ? 'boss'
         : (prevPhase && prevPhase !== 'game_over' ? prevPhase : 'wave_late');
     this.spellBannerText = 'CONTINUE · 满火力再战！';
     this.spellBannerTicks = 120;
@@ -770,7 +859,9 @@ export class GameWorld {
     } else {
       st.branchMask = st.branchMask | bit;
       st.owned = true;
-      st.enabled = true;
+      if (this.mode !== 'arcade' || st.enabled || !this.getWeaponLockReason(idx)) {
+        st.enabled = true;
+      }
     }
     this.cues.push({
       kind: 'sfx.upgrade_chime',
@@ -810,6 +901,7 @@ export class GameWorld {
   }
 
   triggerOverdriveRitual(manualTrigger = false): boolean {
+    if (this.paused) return false;
     if (this.isTouhouRulesActive()) {
       return this.triggerTouhouBomb();
     }
@@ -980,38 +1072,13 @@ export class GameWorld {
   }
 
   private makeDirectorApi() {
-    return {
-      depth: this.depth,
-      enemyCount: this.enemies.pool.count,
-      activeBossRow: this.activeBossRow,
-      activeEliteGateCount: this.activeEliteCount,
-      tempoMul: this.grazeMult + (this.playerY < ARENA_HEIGHT * 0.66 ? 0.65 : 0),
-      spawnById: (enemyId: string, x: number, y: number, elite: boolean, p0 = 0, p1 = 0, p2 = 0) => {
-        const idx = this.catalog.enemyById.get(enemyId) ?? 0;
-        return this.spawnEnemyByIndex(idx, x, y, elite, p0, p1, p2);
-      },
-      linkChain: (prevRow: number, nextRow: number) => {
-        if (prevRow >= 0 && nextRow >= 0 && this.enemies.pool.alive[prevRow] === 1 && this.enemies.pool.alive[nextRow] === 1) {
-          this.enemies.chainPrevHandle[nextRow] = this.enemies.pool.handleOf(prevRow);
-        }
-      },
-      markBossRow: (row: number) => {
-        this.activeBossRow = row;
-      },
-      onBossWarning: (bossName: string) => {
-        this.spellBannerText = `WARNING · ${bossName}`;
-        this.spellBannerTicks = 290;
-        this.cues.push({
-          kind: 'sfx.major_warning',
-          x: ARENA_WIDTH * 0.5,
-          y: 220,
-          radius: 0,
-          color: 0xff3b5c,
-          intensity: 1.2,
-          priority: 0,
-        });
-      },
-    };
+    const api = this.directorApi;
+    api.depth = this.depth;
+    api.enemyCount = this.enemies.pool.count;
+    api.activeBossRow = this.activeBossRow;
+    api.activeEliteGateCount = this.activeEliteCount;
+    api.tempoMul = this.grazeMult + (this.playerY < ARENA_HEIGHT * 0.66 ? 0.65 : 0);
+    return api;
   }
 
   // ---- Fixed 60Hz Simulation Step ----
@@ -1308,24 +1375,13 @@ export class GameWorld {
   // ---- Combat & Entity Helpers ----
 
   /** @internal */ makeBeamHost(): BeamCombatHost {
-    return {
-      enemies: this.enemies,
-      beams: this.beams,
-      anchors: this.anchors,
-      tick: this.tick,
-      rng: this.rng.stream('beams'),
-      prismTeslaSynergyActive: this.hasSynergy('prism_tesla_storm'),
-      prismCanopySynergyActive: this.hasSynergy('prism_canopy'),
-      bonusSplitCount: this.evolution.getBonusSplitCount(),
-      damageEnemy: (row, dm, de, wIdx, shock) => this.damageEnemy(row, dm, de, wIdx, shock),
-      pushCue: (cue) => this.cues.push(cue),
-      spawnCrystalOnKill: (cx, cy, dm, de, wIdx) => {
-        // Prism Kaleidoscope highlight: slain target leaves a 0.6s floating prism crystal for relay reflection!
-        this.spawnAnchor(ANCHOR_PRISM_CRYSTAL, cx, cy, 24, 36, 36, 0xfef08a, dm, de, wIdx, 0, 1, 0);
-      },
-      spawnBeamRow: (k, x1, y1, x2, y2, w, rad, cc, rc, warm, act, fade, seed, dt, jit, fl) =>
-        this.spawnBeamRow(k, x1, y1, x2, y2, w, rad, cc, rc, warm, act, fade, seed, dt, jit, fl),
-    };
+    const h = this.beamHostCache;
+    h.tick = this.tick;
+    h.rng = this.rng.stream('beams');
+    h.prismTeslaSynergyActive = this.hasSynergy('prism_tesla_storm');
+    h.prismCanopySynergyActive = this.hasSynergy('prism_canopy');
+    h.bonusSplitCount = this.evolution.getBonusSplitCount();
+    return h;
   }
 
   damageEnemy(row: number, dmgM: number, dmgE: number, sourceWeaponIdx: number, applyShockTicks = 0): boolean {

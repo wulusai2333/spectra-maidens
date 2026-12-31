@@ -259,6 +259,7 @@ export function buildEvolutionWeaponSnapshotsForWorld(host: ProgressionSaveHost)
   return host.catalog.weapons.map((w, i) => ({
     id: w.id,
     owned: host.weaponStates[i]!.owned,
+    enabled: host.weaponStates[i]!.enabled,
     level: host.weaponStates[i]!.level,
     branchMask: host.weaponStates[i]!.branchMask,
   }));
@@ -349,88 +350,295 @@ export function exportSaveStateForWorld(host: ProgressionSaveHost): GameSaveStat
       totalEarned: host.evolution.totalEarned,
       buffs: host.evolution.getBuffSummary(),
     },
+    rngState: host.rng.snapshot(),
+  };
+}
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return typeof val === 'object' && val !== null && !Array.isArray(val);
+}
+
+function safeFiniteInt(val: unknown, min: number, max: number, fallback: number): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(val)));
+}
+
+function safeFiniteNum(val: unknown, min: number, max: number, fallback: number): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+  return Math.max(min, Math.min(max, val));
+}
+
+const VALID_AUTO_PLAY_PRESETS = new Set<AutoPlayPreset>([
+  'core_carry',
+  'balanced',
+  'ascended_rush',
+  'manual_hold',
+  'offense',
+  'afk_defense',
+  'prism_tesla',
+]);
+const VALID_EVOLUTION_MODES = new Set<EvolutionMode>(['important', 'auto', 'manual', 'modal']);
+const VALID_BUFF_STRATEGIES = new Set<BuffStrategy>(['offense', 'cadence', 'graze', 'balanced', 'random']);
+
+const MAX_SAVE_DEPTH = 1_000_000;
+const MAX_SAVE_LEVEL = 100_000;
+const MAX_SAVE_BUFF_STACKS = 500;
+const MAX_SAVE_SHARDS = 1_000_000_000;
+
+/**
+ * Pure schema validator & normalizer for Endless Arcade save snapshots.
+ * Rejects structurally corrupted payloads before any world state is touched and
+ * guarantees every numeric combat field is finite and clamped to safe bounds.
+ */
+export function validateAndNormalizeSaveState(raw: unknown): GameSaveState | null {
+  if (!isPlainObject(raw)) return null;
+  if (raw.version !== 1) return null;
+  if (typeof raw.depth !== 'number' || !Number.isFinite(raw.depth) || raw.depth < 1) return null;
+
+  const depth = safeFiniteInt(raw.depth, 1, MAX_SAVE_DEPTH, 1);
+
+  if (raw.gp !== undefined && !isPlainObject(raw.gp)) return null;
+  if (raw.prestige !== undefined && !isPlainObject(raw.prestige)) return null;
+  if (raw.evolution !== undefined && !isPlainObject(raw.evolution)) return null;
+  if (raw.career !== undefined && !isPlainObject(raw.career)) return null;
+  if (raw.weapons !== undefined && !Array.isArray(raw.weapons)) return null;
+  if (raw.rngState !== undefined && !isPlainObject(raw.rngState)) return null;
+
+  const weapons: { id: string; owned: boolean; enabled: boolean; level: number; branchMask: number }[] = [];
+  if (Array.isArray(raw.weapons)) {
+    for (const item of raw.weapons) {
+      if (!isPlainObject(item) || typeof item.id !== 'string' || item.id.length === 0) {
+        return null;
+      }
+      weapons.push({
+        id: item.id,
+        owned: item.owned === true,
+        enabled: item.enabled === true,
+        level: safeFiniteInt(item.level, 1, MAX_SAVE_LEVEL, 1),
+        branchMask: safeFiniteInt(item.branchMask, 0, 0x7fffffff, 0),
+      });
+    }
+  }
+
+  let gp = { m: 0, e: 0 };
+  if (isPlainObject(raw.gp)) {
+    const tmpGp: BigNum = { m: 0, e: 0 };
+    const rawM = safeFiniteNum(raw.gp.m, 0, 1e300, 0);
+    const rawE = safeFiniteInt(raw.gp.e, -1_000_000, 1_000_000, 0);
+    bigNormalize(rawM, rawE, tmpGp);
+    gp = { m: tmpGp.m, e: tmpGp.e };
+  }
+
+  let prestige: PrestigeState | undefined;
+  if (isPlainObject(raw.prestige)) {
+    if (raw.prestige.upgrades !== undefined && !isPlainObject(raw.prestige.upgrades)) return null;
+    const rawUpgrades = isPlainObject(raw.prestige.upgrades) ? raw.prestige.upgrades : {};
+    const maxLvl = (key: PrestigeUpgradeKey): number =>
+      PRESTIGE_UPGRADE_DEFS.find((d) => d.key === key)?.maxLevel ?? 0;
+    const clampUpg = (key: PrestigeUpgradeKey): number =>
+      safeFiniteInt(rawUpgrades[key], 0, maxLvl(key), 0);
+    prestige = {
+      shards: safeFiniteInt(raw.prestige.shards, 0, MAX_SAVE_SHARDS, 0),
+      totalShardsEarned: safeFiniteInt(raw.prestige.totalShardsEarned, 0, MAX_SAVE_SHARDS, 0),
+      rebirthCount: safeFiniteInt(raw.prestige.rebirthCount, 0, 100_000, 0),
+      upgrades: {
+        gp_gain: clampUpg('gp_gain'),
+        start_level: clampUpg('start_level'),
+        hit_tolerance: clampUpg('hit_tolerance'),
+        collect_bonus: clampUpg('collect_bonus'),
+        ceasefire_recovery: clampUpg('ceasefire_recovery'),
+      },
+    };
+  }
+
+  let credits = 0;
+  let totalEarned = 0;
+  let buffs = {
+    damageStacks: 0,
+    fireRateStacks: 0,
+    shieldStacks: 0,
+    grazeOverdriveStacks: 0,
+    beamSplitStacks: 0,
+  };
+  if (isPlainObject(raw.evolution)) {
+    if (raw.evolution.buffs !== undefined && !isPlainObject(raw.evolution.buffs)) return null;
+    credits = safeFiniteInt(raw.evolution.credits, 0, MAX_EVOLUTION_CREDITS, 0);
+    totalEarned = safeFiniteInt(raw.evolution.totalEarned, 0, 1_000_000, 0);
+    if (isPlainObject(raw.evolution.buffs)) {
+      const b = raw.evolution.buffs;
+      buffs = {
+        damageStacks: safeFiniteInt(b.damageStacks, 0, MAX_SAVE_BUFF_STACKS, 0),
+        fireRateStacks: safeFiniteInt(b.fireRateStacks, 0, MAX_SAVE_BUFF_STACKS, 0),
+        shieldStacks: safeFiniteInt(b.shieldStacks, 0, MAX_SAVE_BUFF_STACKS, 0),
+        grazeOverdriveStacks: safeFiniteInt(b.grazeOverdriveStacks, 0, MAX_SAVE_BUFF_STACKS, 0),
+        beamSplitStacks: safeFiniteInt(b.beamSplitStacks, 0, MAX_SAVE_BUFF_STACKS, 0),
+      };
+    }
+  }
+
+  let career: GameSaveState['career'];
+  if (isPlainObject(raw.career)) {
+    if (raw.career.milestonesCleared !== undefined && !Array.isArray(raw.career.milestonesCleared)) {
+      return null;
+    }
+    const milestones: number[] = [];
+    if (Array.isArray(raw.career.milestonesCleared)) {
+      const seen = new Set<number>();
+      for (const m of raw.career.milestonesCleared) {
+        if (typeof m === 'number' && Number.isFinite(m) && m > 0) {
+          const floored = Math.floor(m);
+          if (!seen.has(floored)) {
+            seen.add(floored);
+            milestones.push(floored);
+          }
+        }
+      }
+      milestones.sort((a, b) => a - b);
+    }
+    career = {
+      maxDepthReached: safeFiniteInt(raw.career.maxDepthReached, 1, MAX_SAVE_DEPTH, depth),
+      maxGrazeCount: safeFiniteInt(raw.career.maxGrazeCount, 0, Number.MAX_SAFE_INTEGER, 0),
+      totalKillsAllTime: safeFiniteInt(raw.career.totalKillsAllTime, 0, Number.MAX_SAFE_INTEGER, 0),
+      milestonesCleared: milestones,
+    };
+  }
+
+  let rngState: Record<string, readonly [number, number, number, number]> | undefined;
+  if (isPlainObject(raw.rngState)) {
+    const cleanedRng: Record<string, readonly [number, number, number, number]> = {};
+    for (const [streamName, tuple] of Object.entries(raw.rngState)) {
+      if (!Array.isArray(tuple) || tuple.length !== 4) return null;
+      const s0 = tuple[0];
+      const s1 = tuple[1];
+      const s2 = tuple[2];
+      const s3 = tuple[3];
+      if (
+        typeof s0 !== 'number' || !Number.isFinite(s0) ||
+        typeof s1 !== 'number' || !Number.isFinite(s1) ||
+        typeof s2 !== 'number' || !Number.isFinite(s2) ||
+        typeof s3 !== 'number' || !Number.isFinite(s3)
+      ) {
+        return null;
+      }
+      const u0 = s0 >>> 0;
+      const u1 = s1 >>> 0;
+      const u2 = s2 >>> 0;
+      const u3 = s3 >>> 0;
+      if ((u0 | u1 | u2 | u3) === 0) return null;
+      cleanedRng[streamName] = [u0, u1, u2, u3];
+    }
+    rngState = cleanedRng;
+  }
+
+  const autoPlayPreset: AutoPlayPreset =
+    typeof raw.autoPlayPreset === 'string' && VALID_AUTO_PLAY_PRESETS.has(raw.autoPlayPreset as AutoPlayPreset)
+      ? (raw.autoPlayPreset as AutoPlayPreset)
+      : 'prism_tesla';
+  const autoEvolutionMode: EvolutionMode =
+    typeof raw.autoEvolutionMode === 'string' && VALID_EVOLUTION_MODES.has(raw.autoEvolutionMode as EvolutionMode)
+      ? (raw.autoEvolutionMode as EvolutionMode)
+      : 'important';
+  const buffStrategy: BuffStrategy =
+    typeof raw.buffStrategy === 'string' && VALID_BUFF_STRATEGIES.has(raw.buffStrategy as BuffStrategy)
+      ? (raw.buffStrategy as BuffStrategy)
+      : 'offense';
+
+  const totalKills = safeFiniteInt(raw.totalKills, 0, Number.MAX_SAFE_INTEGER, 0);
+  return {
+    version: 1,
+    savedAtMs: safeFiniteInt(raw.savedAtMs, 0, Number.MAX_SAFE_INTEGER, 0),
+    ...(typeof raw.playerCharacterId === 'string' && raw.playerCharacterId.length > 0
+      ? { playerCharacterId: raw.playerCharacterId }
+      : {}),
+    signatureLevel: safeFiniteInt(raw.signatureLevel, 1, MAX_SAVE_LEVEL, Math.max(1, Math.floor(depth / 2))),
+    runMilestonesCleared: safeFiniteInt(raw.runMilestonesCleared, 0, 100_000, Math.floor((depth - 1) / 50)),
+    depth,
+    level: safeFiniteInt(raw.level, 1, MAX_SAVE_LEVEL, 1),
+    xp: safeFiniteNum(raw.xp, 0, 1e15, 0),
+    xpNext: safeFiniteNum(raw.xpNext, 20, 1e15, 35),
+    gp,
+    totalKills,
+    milestoneBonusMult: safeFiniteNum(raw.milestoneBonusMult, 1, 1e6, 1),
+    momentumStreak: safeFiniteInt(raw.momentumStreak, 0, 10, 0),
+    farmCurrentDepth: raw.farmCurrentDepth === true,
+    ...(typeof raw.grazeCount === 'number' && Number.isFinite(raw.grazeCount)
+      ? { grazeCount: safeFiniteInt(raw.grazeCount, 0, Number.MAX_SAFE_INTEGER, 0) }
+      : {}),
+    ...(typeof raw.overdriveEnergy === 'number' && Number.isFinite(raw.overdriveEnergy)
+      ? { overdriveEnergy: safeFiniteNum(raw.overdriveEnergy, 0, 100, 0) }
+      : {}),
+    ...(prestige ? { prestige } : {}),
+    autoPlayPreset,
+    autoEvolutionMode,
+    buffStrategy,
+    autoOverdrive: typeof raw.autoOverdrive === 'boolean' ? raw.autoOverdrive : true,
+    targetWeaponId: typeof raw.targetWeaponId === 'string' && raw.targetWeaponId.length > 0 ? raw.targetWeaponId : null,
+    ...(career ? { career } : {}),
+    weapons,
+    evolution: {
+      credits,
+      totalEarned,
+      buffs,
+    },
+    ...(rngState ? { rngState } : {}),
   };
 }
 
 export function importSaveStateForWorld(host: ProgressionSaveHost, save: GameSaveState): boolean {
-  if (!save || save.version !== 1 || !Number.isFinite(save.depth) || save.depth < 1) return false;
-  if (save.playerCharacterId) host.setPlayerCharacter(save.playerCharacterId);
+  const clean = validateAndNormalizeSaveState(save);
+  if (!clean) return false;
+
+  if (clean.playerCharacterId) host.setPlayerCharacter(clean.playerCharacterId);
   host.reset('arcade');
-  host.depth = Math.max(1, Math.floor(save.depth));
-  host.signatureLevel = Math.max(1, Math.floor(save.signatureLevel || Math.max(1, Math.floor(save.depth / 2))));
-  host.runMilestonesCleared = Math.max(
-    0,
-    Math.floor(save.runMilestonesCleared ?? Math.floor((host.depth - 1) / 50)),
-  );
-  host.level = Math.max(1, Math.floor(save.level || 1));
-  host.xp = Math.max(0, Number.isFinite(save.xp) ? save.xp : 0);
-  host.xpNext = Math.max(20, Number.isFinite(save.xpNext) ? save.xpNext : 35);
-  if (save.gp && Number.isFinite(save.gp.m) && Number.isFinite(save.gp.e)) {
-    bigNormalize(Math.max(0, save.gp.m), Math.trunc(save.gp.e), host.gp);
+  if (clean.rngState) {
+    host.rng.restore(clean.rngState);
   }
-  host.totalKills = Math.max(0, Math.floor(save.totalKills || 0));
-  host.milestoneBonusMult = Math.max(1, Number.isFinite(save.milestoneBonusMult) ? save.milestoneBonusMult : 1);
-  host.momentumStreak = Math.max(0, Math.min(10, Math.floor(save.momentumStreak || 0)));
-  host.farmCurrentDepth = !!save.farmCurrentDepth;
-  if (Number.isFinite(save.grazeCount)) host.grazeCount = Math.max(0, Math.floor(save.grazeCount!));
-  if (Number.isFinite(save.overdriveEnergy)) host.overdriveEnergy = Math.max(0, Math.min(100, save.overdriveEnergy!));
-  if (save.prestige) {
-    const maxLvl = (key: PrestigeUpgradeKey): number =>
-      PRESTIGE_UPGRADE_DEFS.find((d) => d.key === key)?.maxLevel ?? 0;
-    const clampUpg = (key: PrestigeUpgradeKey, val: unknown): number =>
-      Math.max(0, Math.min(maxLvl(key), Math.floor(Number(val) || 0)));
-    host.prestige = {
-      shards: Math.max(0, Math.floor(save.prestige.shards || 0)),
-      totalShardsEarned: Math.max(0, Math.floor(save.prestige.totalShardsEarned || 0)),
-      rebirthCount: Math.max(0, Math.floor(save.prestige.rebirthCount || 0)),
-      upgrades: {
-        gp_gain: clampUpg('gp_gain', save.prestige.upgrades?.gp_gain),
-        start_level: clampUpg('start_level', save.prestige.upgrades?.start_level),
-        hit_tolerance: clampUpg('hit_tolerance', save.prestige.upgrades?.hit_tolerance),
-        collect_bonus: clampUpg('collect_bonus', save.prestige.upgrades?.collect_bonus),
-        ceasefire_recovery: clampUpg('ceasefire_recovery', save.prestige.upgrades?.ceasefire_recovery),
-      },
-    };
+  host.depth = clean.depth;
+  host.signatureLevel = clean.signatureLevel ?? Math.max(1, Math.floor(clean.depth / 2));
+  host.runMilestonesCleared = clean.runMilestonesCleared ?? Math.floor((clean.depth - 1) / 50);
+  host.level = clean.level;
+  host.xp = clean.xp;
+  host.xpNext = clean.xpNext;
+  bigNormalize(clean.gp.m, clean.gp.e, host.gp);
+  host.totalKills = clean.totalKills;
+  host.milestoneBonusMult = clean.milestoneBonusMult;
+  host.momentumStreak = clean.momentumStreak;
+  host.farmCurrentDepth = !!clean.farmCurrentDepth;
+  if (clean.grazeCount !== undefined) host.grazeCount = clean.grazeCount;
+  if (clean.overdriveEnergy !== undefined) host.overdriveEnergy = clean.overdriveEnergy;
+  if (clean.prestige) {
+    host.prestige = clonePrestigeState(clean.prestige);
   }
-  host.autoPlayPreset = save.autoPlayPreset || 'prism_tesla';
-  host.autoEvolutionMode = save.autoEvolutionMode || 'important';
-  host.buffStrategy = save.buffStrategy || 'offense';
-  host.autoOverdrive = save.autoOverdrive ?? true;
-  host.targetWeaponIdx = save.targetWeaponId ? (host.catalog.weaponById.get(save.targetWeaponId) ?? -1) : -1;
+  host.autoPlayPreset = clean.autoPlayPreset;
+  host.autoEvolutionMode = clean.autoEvolutionMode;
+  host.buffStrategy = clean.buffStrategy ?? 'offense';
+  host.autoOverdrive = clean.autoOverdrive;
+  host.targetWeaponIdx = clean.targetWeaponId ? (host.catalog.weaponById.get(clean.targetWeaponId) ?? -1) : -1;
 
-  if (Array.isArray(save.weapons)) {
-    for (const ws of save.weapons) {
-      const idx = host.catalog.weaponById.get(ws.id);
-      if (idx === undefined) continue;
-      const st = host.weaponStates[idx]!;
-      st.owned = !!ws.owned;
-      st.enabled = !!ws.enabled;
-      st.level = Math.max(1, Math.floor(ws.level || 1));
-      st.branchMask = Math.max(0, Math.trunc(ws.branchMask || 0));
-    }
+  for (const ws of clean.weapons) {
+    const idx = host.catalog.weaponById.get(ws.id);
+    if (idx === undefined) continue;
+    const st = host.weaponStates[idx]!;
+    st.owned = ws.owned;
+    st.enabled = ws.enabled;
+    st.level = ws.level;
+    st.branchMask = ws.branchMask;
   }
 
-  if (save.evolution) {
-    host.evolution.credits = Math.max(0, Math.min(MAX_EVOLUTION_CREDITS, Math.floor(save.evolution.credits || 0)));
-    host.evolution.totalEarned = Math.max(0, Math.floor(save.evolution.totalEarned || 0));
-    const b = save.evolution.buffs;
-    if (b) {
-      host.evolution.buffs.damageStacks = Math.max(0, Math.floor(b.damageStacks || 0));
-      host.evolution.buffs.fireRateStacks = Math.max(0, Math.floor(b.fireRateStacks || 0));
-      host.evolution.buffs.shieldStacks = Math.max(0, Math.floor(b.shieldStacks || 0));
-      host.evolution.buffs.grazeOverdriveStacks = Math.max(0, Math.floor(b.grazeOverdriveStacks || 0));
-      host.evolution.buffs.beamSplitStacks = Math.max(0, Math.floor(b.beamSplitStacks || 0));
-    }
-  }
+  host.evolution.credits = clean.evolution.credits;
+  host.evolution.totalEarned = clean.evolution.totalEarned;
+  host.evolution.buffs.damageStacks = clean.evolution.buffs.damageStacks;
+  host.evolution.buffs.fireRateStacks = clean.evolution.buffs.fireRateStacks;
+  host.evolution.buffs.shieldStacks = clean.evolution.buffs.shieldStacks;
+  host.evolution.buffs.grazeOverdriveStacks = clean.evolution.buffs.grazeOverdriveStacks;
+  host.evolution.buffs.beamSplitStacks = clean.evolution.buffs.beamSplitStacks;
 
-  if (save.career) {
-    host.maxDepthReached = Math.max(host.maxDepthReached, Math.floor(save.career.maxDepthReached || host.depth));
-    host.maxGrazeCount = Math.max(host.maxGrazeCount, Math.floor(save.career.maxGrazeCount || 0));
-    host.totalKillsAllTime = Math.max(host.totalKillsAllTime, Math.floor(save.career.totalKillsAllTime || host.totalKills));
-    if (Array.isArray(save.career.milestonesCleared)) {
-      for (const m of save.career.milestonesCleared) {
-        if (Number.isFinite(m) && m > 0) host.milestonesCleared.add(Math.floor(m));
-      }
+  if (clean.career) {
+    host.maxDepthReached = Math.max(host.maxDepthReached, clean.career.maxDepthReached, host.depth);
+    host.maxGrazeCount = Math.max(host.maxGrazeCount, clean.career.maxGrazeCount);
+    host.totalKillsAllTime = Math.max(host.totalKillsAllTime, clean.career.totalKillsAllTime, host.totalKills);
+    for (const m of clean.career.milestonesCleared) {
+      host.milestonesCleared.add(m);
     }
   }
 

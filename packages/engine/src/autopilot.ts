@@ -176,7 +176,7 @@ export class SuperAutoPilot {
   private readonly nbY6 = new Float64Array(MAX_NEAR_BULLETS);
   private readonly nbHitR0 = new Float64Array(MAX_NEAR_BULLETS);
 
-  // Pre-packed hostile lasers & telegraphs (zero GC, next-tick age-aligned!)
+  // Pre-packed hostile lasers & telegraphs (zero GC, priority-evicted Top-64, next-tick age-aligned!)
   private readonly hbX1 = new Float64Array(MAX_HOSTILE_BEAMS);
   private readonly hbY1 = new Float64Array(MAX_HOSTILE_BEAMS);
   private readonly hbDx = new Float64Array(MAX_HOSTILE_BEAMS);
@@ -186,6 +186,7 @@ export class SuperAutoPilot {
   private readonly hbTicksToActive = new Int32Array(MAX_HOSTILE_BEAMS);
   private readonly hbActiveNext = new Uint8Array(MAX_HOSTILE_BEAMS);
   private readonly hbIsTele = new Uint8Array(MAX_HOSTILE_BEAMS);
+  private readonly hbPrio = new Float32Array(MAX_HOSTILE_BEAMS);
 
   private readonly outInput: {
     moveX: number;
@@ -205,6 +206,11 @@ export class SuperAutoPilot {
     dragDeltaY: 0,
     triggerOverdrive: false,
     confirmAction: false,
+  };
+  private readonly decisionOut: {
+    input: PlayerInputState;
+    tactic: AutoPilotTactic;
+    dangerScore: number;
   };
 
   private dialogueHoldTicks = 0;
@@ -227,6 +233,20 @@ export class SuperAutoPilot {
 
   /** Readable pause duration per Touhou dialogue line (~2.1s at 60Hz; tests can set lower). */
   dialogueReadTicks = 126;
+
+  constructor() {
+    this.decisionOut = {
+      input: this.outInput,
+      tactic: this.tactic,
+      dangerScore: 0,
+    };
+  }
+
+  private packDecision(dangerScore: number): AutoPilotDecision {
+    this.decisionOut.tactic = this.tactic;
+    this.decisionOut.dangerScore = dangerScore;
+    return this.decisionOut;
+  }
 
   reset(): void {
     this.dialogueHoldTicks = 0;
@@ -509,7 +529,7 @@ export class SuperAutoPilot {
         this.dialogueHoldTicks = 0;
       }
       this.lastDanger = 0;
-      return { input: out, tactic: this.tactic, dangerScore: 0 };
+      return this.packDecision(0);
     }
     this.dialogueHoldTicks = 0;
     this.lastDialogueKey = '';
@@ -531,7 +551,7 @@ export class SuperAutoPilot {
       out.triggerOverdrive = true;
       this.tactic = '绝境决死';
       this.lastDanger = 10_000_000;
-      return { input: out, tactic: this.tactic, dangerScore: this.lastDanger };
+      return this.packDecision(this.lastDanger);
     }
 
     const px = world.playerX;
@@ -652,12 +672,12 @@ export class SuperAutoPilot {
       this.bakeBulletTrajectory(i, world, this.heapRow[i]!, playerHitR, px, py);
     }
 
-    // 4B. Pre-pack active & warming hostile lasers / telegraphs (aligned to next tick age + 1!)
+    // 4B. Pre-pack Top-64 most urgent active & warming hostile lasers / telegraphs (aligned to next tick age + 1!)
     const beams = world.beams;
     const bMax = beams.pool.maxRow;
     let hbCount = 0;
     let laserNearby = false;
-    for (let b = 0; b < bMax && hbCount < MAX_HOSTILE_BEAMS; b++) {
+    for (let b = 0; b < bMax; b++) {
       if (beams.pool.alive[b] === 0) continue;
       const isLethal = (beams.flags[b]! & BEAM_FLAG_HOSTILE_LETHAL) !== 0;
       const isTele = beams.kind[b] === BEAM_TELEGRAPH;
@@ -681,20 +701,48 @@ export class SuperAutoPilot {
       const activeNext = isLethal && nextAge >= warm && nextAge <= warm + act ? 1 : 0;
       const ticksToActive = isLethal ? (nextAge < warm ? warm - nextAge : nextAge <= warm + act ? 0 : 999) : 999;
 
-      this.hbX1[hbCount] = x1;
-      this.hbY1[hbCount] = y1;
-      this.hbDx[hbCount] = dx;
-      this.hbDy[hbCount] = dy;
-      this.hbInvLenSq[hbCount] = invL2;
-      this.hbHitR[hbCount] = hitR;
-      this.hbTicksToActive[hbCount] = ticksToActive;
-      this.hbActiveNext[hbCount] = activeNext;
-      this.hbIsTele[hbCount] = isTele ? 1 : 0;
-      hbCount++;
-
       const dSq = pointToSegmentDistSq(px, py, x1, y1, dx, dy, invL2);
       const alertR = hitR + 80 > 120 ? hitR + 80 : 120;
       if (dSq < alertR * alertR) laserNearby = true;
+
+      const distGap = Math.max(0, Math.sqrt(dSq) - hitR);
+      const prio =
+        activeNext === 1
+          ? 10000 - distGap * 4
+          : isLethal && ticksToActive < 999
+            ? 6000 - ticksToActive * 20 - distGap * 3
+            : 2000 - distGap * 2;
+
+      let slot = -1;
+      if (hbCount < MAX_HOSTILE_BEAMS) {
+        slot = hbCount++;
+      } else {
+        let minSlot = 0;
+        let minPrio = this.hbPrio[0]!;
+        for (let k = 1; k < MAX_HOSTILE_BEAMS; k++) {
+          const kp = this.hbPrio[k]!;
+          if (kp < minPrio) {
+            minPrio = kp;
+            minSlot = k;
+          }
+        }
+        if (prio > minPrio) {
+          slot = minSlot;
+        }
+      }
+
+      if (slot >= 0) {
+        this.hbX1[slot] = x1;
+        this.hbY1[slot] = y1;
+        this.hbDx[slot] = dx;
+        this.hbDy[slot] = dy;
+        this.hbInvLenSq[slot] = invL2;
+        this.hbHitR[slot] = hitR;
+        this.hbTicksToActive[slot] = ticksToActive;
+        this.hbActiveNext[slot] = activeNext;
+        this.hbIsTele[slot] = isTele ? 1 : 0;
+        this.hbPrio[slot] = prio;
+      }
     }
 
     // 5. Pickups & Safe Opportunistic PoC Dash (conservative on Hard/Lunatic/Extra so never suicides!)
@@ -767,14 +815,11 @@ export class SuperAutoPilot {
       desY = Math.min(1150, highValuePickupY + 28);
     }
 
-    // 7. Build 65 Exact Reachable Candidates across 4 Velocity Rings!
+    // 7. Build 65 Exact Reachable Candidates across 4 Velocity Rings (zero-GC inline bounds!)
     const boundMinX = 32;
     const boundMaxX = ARENA_WIDTH - 32;
     const boundMinY = 92;
     const boundMaxY = ARENA_HEIGHT - 44;
-
-    const clampX = (v: number) => (v < boundMinX ? boundMinX : v > boundMaxX ? boundMaxX : v);
-    const clampY = (v: number) => (v < boundMinY ? boundMinY : v > boundMaxY ? boundMaxY : v);
 
     // Candidate 0: Stay put (Focus if bullets nearby or aligned on Boss)
     this.candX[0] = px;
@@ -787,8 +832,10 @@ export class SuperAutoPilot {
 
     // Ring 1: Exact 1-tick Focus micro-steps (pixel-precise Lunatic weaving!)
     for (let i = 0; i < NUM_RADIAL; i++) {
-      const nx = clampX(px + COS_TABLE[i]! * focusStep);
-      const ny = clampY(py + SIN_TABLE[i]! * focusStep);
+      const rx = px + COS_TABLE[i]! * focusStep;
+      const ry = py + SIN_TABLE[i]! * focusStep;
+      const nx = rx < boundMinX ? boundMinX : rx > boundMaxX ? boundMaxX : rx;
+      const ny = ry < boundMinY ? boundMinY : ry > boundMaxY ? boundMaxY : ry;
       this.candX[count] = nx;
       this.candY[count] = ny;
       this.candNextX[count] = nx;
@@ -800,8 +847,10 @@ export class SuperAutoPilot {
 
     // Ring 2: Exact 1-tick High-Speed sidesteps
     for (let i = 0; i < NUM_RADIAL; i++) {
-      const nx = clampX(px + COS_TABLE[i]! * fastStep);
-      const ny = clampY(py + SIN_TABLE[i]! * fastStep);
+      const rx = px + COS_TABLE[i]! * fastStep;
+      const ry = py + SIN_TABLE[i]! * fastStep;
+      const nx = rx < boundMinX ? boundMinX : rx > boundMaxX ? boundMaxX : rx;
+      const ny = ry < boundMinY ? boundMinY : ry > boundMaxY ? boundMaxY : ry;
       this.candX[count] = nx;
       this.candY[count] = ny;
       this.candNextX[count] = nx;
@@ -814,10 +863,14 @@ export class SuperAutoPilot {
     // Ring 3: 3.2-tick Short Lookahead Corridor
     const r3Dist = fastStep * 3.2;
     for (let i = 0; i < NUM_RADIAL; i++) {
-      this.candX[count] = clampX(px + COS_TABLE[i]! * r3Dist);
-      this.candY[count] = clampY(py + SIN_TABLE[i]! * r3Dist);
-      this.candNextX[count] = clampX(px + COS_TABLE[i]! * fastStep);
-      this.candNextY[count] = clampY(py + SIN_TABLE[i]! * fastStep);
+      const cxRaw = px + COS_TABLE[i]! * r3Dist;
+      const cyRaw = py + SIN_TABLE[i]! * r3Dist;
+      const nxRaw = px + COS_TABLE[i]! * fastStep;
+      const nyRaw = py + SIN_TABLE[i]! * fastStep;
+      this.candX[count] = cxRaw < boundMinX ? boundMinX : cxRaw > boundMaxX ? boundMaxX : cxRaw;
+      this.candY[count] = cyRaw < boundMinY ? boundMinY : cyRaw > boundMaxY ? boundMaxY : cyRaw;
+      this.candNextX[count] = nxRaw < boundMinX ? boundMinX : nxRaw > boundMaxX ? boundMaxX : nxRaw;
+      this.candNextY[count] = nyRaw < boundMinY ? boundMinY : nyRaw > boundMaxY ? boundMaxY : nyRaw;
       this.candFocus[count] = 0;
       this.candHorizon[count] = FIXED_DT * 3.2;
       count++;
@@ -826,10 +879,14 @@ export class SuperAutoPilot {
     // Ring 4: 7.2-tick Escape Corridor (breaks out of collapsing rings & laser cages early!)
     const r4Dist = fastStep * 7.2;
     for (let i = 0; i < NUM_RADIAL; i++) {
-      this.candX[count] = clampX(px + COS_TABLE[i]! * r4Dist);
-      this.candY[count] = clampY(py + SIN_TABLE[i]! * r4Dist);
-      this.candNextX[count] = clampX(px + COS_TABLE[i]! * fastStep);
-      this.candNextY[count] = clampY(py + SIN_TABLE[i]! * fastStep);
+      const cxRaw = px + COS_TABLE[i]! * r4Dist;
+      const cyRaw = py + SIN_TABLE[i]! * r4Dist;
+      const nxRaw = px + COS_TABLE[i]! * fastStep;
+      const nyRaw = py + SIN_TABLE[i]! * fastStep;
+      this.candX[count] = cxRaw < boundMinX ? boundMinX : cxRaw > boundMaxX ? boundMaxX : cxRaw;
+      this.candY[count] = cyRaw < boundMinY ? boundMinY : cyRaw > boundMaxY ? boundMaxY : cyRaw;
+      this.candNextX[count] = nxRaw < boundMinX ? boundMinX : nxRaw > boundMaxX ? boundMaxX : nxRaw;
+      this.candNextY[count] = nyRaw < boundMinY ? boundMinY : nyRaw > boundMaxY ? boundMaxY : nyRaw;
       this.candFocus[count] = 0;
       this.candHorizon[count] = FIXED_DT * 7.2;
       count++;
@@ -1280,6 +1337,6 @@ export class SuperAutoPilot {
     }
 
     this.lastDanger = bestTotalCost;
-    return { input: out, tactic: this.tactic, dangerScore: bestTotalCost };
+    return this.packDecision(bestTotalCost);
   }
 }
